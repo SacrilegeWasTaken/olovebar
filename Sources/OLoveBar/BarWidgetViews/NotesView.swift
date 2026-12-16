@@ -8,10 +8,22 @@ struct NotesWidgetView: View {
     @ObservedObject var config: Config
     @ObservedObject var model = GlobalModels.shared.notesModel
     @State private var widgetFrame: CGRect = .zero
+    @State private var today = Date()
+
     var body: some View {
+        let status = model.notesStatus(for: today)
         Button(action: { showNotesMenu() }) {
             Image(systemName: "list.bullet")
                 .foregroundColor(.white)
+                .overlay(alignment: .leading) {
+                    if status.hasNotes {
+                        Circle()
+                            .fill(status.allCompleted ? Color.green : Color.yellow)
+                            .frame(width: 6, height: 6)
+                            .offset(x: -9)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .frame(width: config.notesWidth, height: config.widgetHeight)
                 .background(
                     LiquidGlassBackground(
@@ -23,6 +35,18 @@ struct NotesWidgetView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Notes")
+        .accessibilityValue(
+            status.hasNotes
+                ? (status.allCompleted ? "All of today's notes are complete" : "Today's notes include incomplete items")
+                : "No notes today"
+        )
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            today = Date()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            today = Date()
+        }
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -58,7 +82,8 @@ final class NotesMenuView {
         let menu = NSMenu()
         menu.autoenablesItems = false
         
-        let delegate = NotesMenuDelegateTarget(model: model)
+        let notesList = NotesListContainer(model: model)
+        let delegate = NotesMenuDelegateTarget(model: model, notesList: notesList)
         menu.delegate = delegate
         objc_setAssociatedObject(menu, "delegate", delegate, .OBJC_ASSOCIATION_RETAIN)
         
@@ -77,7 +102,7 @@ final class NotesMenuView {
         menu.addItem(.separator())
         
         let notesItem = NSMenuItem()
-        notesItem.view = createNotesList(model: model)
+        notesItem.view = notesList
         menu.addItem(notesItem)
         
         menu.addItem(.separator())
@@ -161,11 +186,6 @@ final class NotesMenuView {
         scrollView.contentView.scroll(to: NSPoint(x: scrollX, y: 0))
         
         container.addSubview(scrollView)
-        return container
-    }
-    
-    private static func createNotesList(model: NotesModel) -> NSView {
-        let container = NotesListContainer(model: model)
         return container
     }
     
@@ -335,7 +355,8 @@ private class NotesListContainer: NSView {
                 let isStructurallyDifferent: Bool
                 if self.renderedNotes.count == newNotes.count {
                     isStructurallyDifferent = zip(self.renderedNotes, newNotes).contains { old, new in
-                        old.id != new.id || old.title != new.title || old.completed != new.completed
+                        old.id != new.id || old.completed != new.completed ||
+                            (old.title != new.title && !self.expandedNotes.contains(old.id))
                     }
                 } else {
                     isStructurallyDifferent = true
@@ -361,6 +382,7 @@ private class NotesListContainer: NSView {
     
     @MainActor
     private func rebuildNotes() {
+        finishTitleEditing()
         let notes = model.notesForSelectedDate()
         self.renderedNotes = notes
         
@@ -396,6 +418,7 @@ private class NotesListContainer: NSView {
     @MainActor
     private func createNoteRow(note: Note) -> NSView {
         let isExpanded = expandedNotes.contains(note.id)
+        let dateKey = model.dateString
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
         
@@ -422,24 +445,28 @@ private class NotesListContainer: NSView {
         expandButton.action = #selector(NoteExpandTarget.toggle(_:))
         objc_setAssociatedObject(expandButton, "target", expandTarget, .OBJC_ASSOCIATION_RETAIN)
         
-        let titleLabel = NSTextField(labelWithString: note.title)
+        let titleLabel: NSTextField
+        if isExpanded {
+            titleLabel = NoteTitleField(note: note, dateKey: dateKey, model: model)
+        } else {
+            titleLabel = NSTextField(labelWithString: note.title)
+            let titleClickGesture = NSClickGestureRecognizer(target: expandTarget, action: #selector(NoteExpandTarget.toggle(_:)))
+            titleLabel.addGestureRecognizer(titleClickGesture)
+
+            if note.completed {
+                let attributed = NSMutableAttributedString(string: note.title)
+                let range = NSRange(location: 0, length: attributed.length)
+                attributed.addAttributes([
+                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                    .foregroundColor: NSColor.tertiaryLabelColor
+                ], range: range)
+                titleLabel.attributedStringValue = attributed
+            }
+        }
         titleLabel.font = .systemFont(ofSize: 13)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.alignment = .left
-        
-        let titleClickGesture = NSClickGestureRecognizer(target: expandTarget, action: #selector(NoteExpandTarget.toggle(_:)))
-        titleLabel.addGestureRecognizer(titleClickGesture)
-        
-        if note.completed {
-            titleLabel.textColor = .tertiaryLabelColor
-            let attributed = NSMutableAttributedString(string: note.title)
-            attributed.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: NSRange(location: 0, length: note.title.count))
-            attributed.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: NSRange(location: 0, length: note.title.count))
-            titleLabel.attributedStringValue = attributed
-        } else {
-            titleLabel.textColor = .labelColor
-        }
         
         let deleteButton = NSButton(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
         deleteButton.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
@@ -478,7 +505,7 @@ private class NotesListContainer: NSView {
             
             scrollView.documentView = bodyTextView
             
-            let bodyTarget = NoteBodyTarget(noteId: note.id, model: model, textView: bodyTextView)
+            let bodyTarget = NoteBodyTarget(noteId: note.id, dateKey: dateKey, model: model, textView: bodyTextView)
             bodyTextView.delegate = bodyTarget
             
             NotificationCenter.default.addObserver(
@@ -506,8 +533,8 @@ private class NotesListContainer: NSView {
                 
                 titleLabel.leadingAnchor.constraint(equalTo: expandButton.trailingAnchor, constant: 4),
                 titleLabel.trailingAnchor.constraint(equalTo: deleteButton.leadingAnchor, constant: -8),
-                titleLabel.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
-                titleLabel.heightAnchor.constraint(equalToConstant: 16),
+                titleLabel.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
+                titleLabel.heightAnchor.constraint(equalToConstant: 22),
                 
                 scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
                 scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
@@ -546,6 +573,15 @@ private class NotesListContainer: NSView {
         }
         
         return container
+    }
+
+    @MainActor
+    func finishTitleEditing() {
+        for row in stackView.arrangedSubviews {
+            for case let field as NoteTitleField in row.subviews {
+                field.finishEditing()
+            }
+        }
     }
     
     @MainActor
@@ -606,9 +642,11 @@ private class NoteExpandTarget: NSObject {
 
 private class NotesMenuDelegateTarget: NSObject, NSMenuDelegate {
     let model: NotesModel
+    weak var notesList: NotesListContainer?
 
-    init(model: NotesModel) {
+    init(model: NotesModel, notesList: NotesListContainer) {
         self.model = model
+        self.notesList = notesList
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -616,17 +654,73 @@ private class NotesMenuDelegateTarget: NSObject, NSMenuDelegate {
     }
 
     func menuDidClose(_ menu: NSMenu) {
+        notesList?.finishTitleEditing()
         model.flushSave()
+    }
+}
+
+@MainActor
+private final class NoteTitleField: NSTextField, NSTextFieldDelegate {
+    private let noteID: UUID
+    private let dateKey: String
+    private let model: NotesModel
+
+    init(note: Note, dateKey: String, model: NotesModel) {
+        self.noteID = note.id
+        self.dateKey = dateKey
+        self.model = model
+        super.init(frame: .zero)
+        stringValue = note.title
+        placeholderString = "Note title"
+        setAccessibilityLabel("Note title")
+        bezelStyle = .roundedBezel
+        isEditable = true
+        isSelectable = true
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func finishEditing() {
+        guard let value = currentEditor()?.string else { return }
+        abortEditing()
+        saveTitle(value)
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        saveTitle(stringValue)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        switch command {
+        case #selector(NSResponder.insertNewline(_:)):
+            finishEditing()
+        case #selector(NSResponder.cancelOperation(_:)):
+            abortEditing()
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func saveTitle(_ value: String) {
+        if let title = model.updateNoteTitle(id: noteID, dateKey: dateKey, title: value) {
+            stringValue = title
+        }
     }
 }
 
 private class NoteBodyTarget: NSObject, NSTextViewDelegate, @unchecked Sendable {
     let noteId: UUID
+    let dateKey: String
     let model: NotesModel
     weak var textView: NSTextView?
     
-    init(noteId: UUID, model: NotesModel, textView: NSTextView) {
+    init(noteId: UUID, dateKey: String, model: NotesModel, textView: NSTextView) {
         self.noteId = noteId
+        self.dateKey = dateKey
         self.model = model
         self.textView = textView
     }
@@ -634,14 +728,14 @@ private class NoteBodyTarget: NSObject, NSTextViewDelegate, @unchecked Sendable 
     @MainActor
     @objc func textDidChange(_ notification: Notification) {
         if let string = textView?.string {
-            model.updateNoteBody(id: noteId, body: string, debounceSave: true)
+            model.updateNoteBody(id: noteId, dateKey: dateKey, body: string, debounceSave: true)
         }
     }
     
     @MainActor
     @objc func textDidEndEditing(_ notification: Notification) {
         if let string = textView?.string {
-            model.updateNoteBody(id: noteId, body: string, debounceSave: false)
+            model.updateNoteBody(id: noteId, dateKey: dateKey, body: string, debounceSave: false)
         }
     }
 }

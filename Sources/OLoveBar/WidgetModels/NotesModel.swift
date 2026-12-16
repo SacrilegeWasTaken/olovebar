@@ -25,13 +25,15 @@ final class NotesModel: ObservableObject {
     
     private let path: String
     private let dateFormatter: DateFormatter
+    private let saveQueue = DispatchQueue(label: "OLoveBar.NotesModel.save", qos: .utility)
     
-    init() {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        self.path = home.appendingPathComponent(".config/olovebar/notes.toml").path
+    init(storageURL: URL? = nil) {
+        self.path = (storageURL ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/olovebar/notes.toml")).path
         
         self.dateFormatter = DateFormatter()
         self.dateFormatter.dateFormat = "yyyy-MM-dd"
+        self.dateFormatter.timeZone = .autoupdatingCurrent
         
         loadAsync()
     }
@@ -154,8 +156,22 @@ final class NotesModel: ObservableObject {
     
     private var saveTimer: Timer?
     
-    func updateNoteBody(id: UUID, body: String, debounceSave: Bool = false) {
-        guard var dateNotes = notes[dateString],
+    func updateNoteTitle(id: UUID, dateKey: String, title: String) -> String? {
+        guard var dateNotes = notes[dateKey],
+              let index = dateNotes.firstIndex(where: { $0.id == id }) else { return nil }
+
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentTitle = dateNotes[index].title
+        guard !trimmed.isEmpty, trimmed != currentTitle else { return currentTitle }
+
+        dateNotes[index].title = trimmed
+        notes[dateKey] = dateNotes
+        flushSave()
+        return trimmed
+    }
+
+    func updateNoteBody(id: UUID, dateKey: String, body: String, debounceSave: Bool = false) {
+        guard var dateNotes = notes[dateKey],
               let index = dateNotes.firstIndex(where: { $0.id == id }) else { return }
         
         if dateNotes[index].body == body {
@@ -163,7 +179,7 @@ final class NotesModel: ObservableObject {
         }
         
         dateNotes[index].body = body
-        notes[dateString] = dateNotes
+        notes[dateKey] = dateNotes
         
         if debounceSave {
             scheduleSave()
@@ -183,6 +199,7 @@ final class NotesModel: ObservableObject {
     
     func flushSave() {
         saveTimer?.invalidate()
+        saveTimer = nil
         save()
     }
     
@@ -208,7 +225,7 @@ final class NotesModel: ObservableObject {
             dateFormat: dateFormat
         )
         
-        DispatchQueue.global(qos: .utility).async {
+        saveQueue.async {
             let root = TOMLTable()
             let notesTable = TOMLTable()
             
@@ -218,6 +235,7 @@ final class NotesModel: ObservableObject {
             
             let cutoffFormatter = DateFormatter()
             cutoffFormatter.dateFormat = snapshot.dateFormat
+            cutoffFormatter.timeZone = .autoupdatingCurrent
             
             for (dateKey, dateNotes) in snapshot.notes {
                 // Skip notes older than 30 days
