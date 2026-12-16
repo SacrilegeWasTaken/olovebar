@@ -4,6 +4,8 @@
 VERSION := $(shell uv run Script/Version.py)
 USER_SHELL := $(shell echo $$SHELL)
 TAP_DIR= "~/Projects/Utilities/tap"
+# Keep bundled builds independent of SwiftPM's default debug workspace.
+SWIFT_BUILD_DIR ?= .build/swiftpm
 
 default: run-app
 
@@ -19,8 +21,8 @@ run-app: build bundle
 
 
 setup:
-	swift package resolve
-	swift package update
+	swift package --scratch-path "$(SWIFT_BUILD_DIR)" resolve
+	swift package --scratch-path "$(SWIFT_BUILD_DIR)" update
 
 
 notification:
@@ -28,11 +30,11 @@ notification:
 
 
 build:
-	swift build -c release
+	swift build --scratch-path "$(SWIFT_BUILD_DIR)" -c release
 
 
 bundle:
-	@uv run Script/Bundle.py .build/release/olovebar .build/OLoveBar.app com.sacrilege.olovebar
+	@uv run Script/Bundle.py "$(SWIFT_BUILD_DIR)/release/olovebar" .build/OLoveBar.app com.sacrilege.olovebar
 
 
 deploy:
