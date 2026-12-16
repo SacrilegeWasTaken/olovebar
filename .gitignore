@@ -20,3 +20,6 @@ uv.lock
 .tmp/
 result/
 /result
+
+# Local agent plans and verification evidence
+/.planning/
