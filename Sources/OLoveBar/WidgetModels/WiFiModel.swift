@@ -10,8 +10,6 @@ import CoreWLAN
 final class WiFiModel: ObservableObject {
     @Published var ssid: String? = nil
     @Published var stateIcon: String = "wifi.slash"
-    @Published var idealWidth: CGFloat = 120
-    @Published var signalStrength: Int = 0
 
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "WiFiMonitor")
@@ -37,25 +35,25 @@ final class WiFiModel: ObservableObject {
     }
 
     private func applyNetworkType(interfaceTypes: [NWInterface.InterfaceType]) {
+        let icon: String
         if interfaceTypes.contains(.wifi) {
-            stateIcon = "wifi"
+            icon = "wifi"
         } else if interfaceTypes.contains(.wiredEthernet) {
-            stateIcon = "cable.connector"
+            icon = "cable.connector"
         } else if interfaceTypes.contains(.cellular) {
-            stateIcon = "personalhotspot"
+            icon = "personalhotspot"
         } else {
-            stateIcon = "wifi.slash"
+            icon = "wifi.slash"
         }
-        debug("Network type icon: \(stateIcon)")
+        if stateIcon != icon {
+            stateIcon = icon
+        }
     }
 
     func update() {
         Task.detached(priority: .utility) { [weak self] in
-            // CoreWLAN gives RSSI directly. SSID may be unavailable without
-            // Location Services permission on modern macOS; fall back to
-            // networksetup in that case.
+            // SSID may be unavailable without Location Services permission.
             let interface = CWWiFiClient.shared().interface()
-            let rssi = interface?.rssiValue() ?? 0
             let wifiActive = interface?.powerOn() ?? false
             var ssid = interface?.ssid()
 
@@ -65,15 +63,8 @@ final class WiFiModel: ObservableObject {
 
             let resolvedSSID = ssid
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.signalStrength = rssi
+                guard let self, self.ssid != resolvedSSID else { return }
                 self.ssid = resolvedSSID
-                if let resolvedSSID {
-                    self.idealWidth = self.calculateIdealWidth(for: resolvedSSID)
-                } else {
-                    self.idealWidth = 100
-                }
-                self.debug("WiFi update - ssid: \(resolvedSSID ?? "<none>"), rssi: \(rssi)")
             }
         }
     }
@@ -104,17 +95,5 @@ final class WiFiModel: ObservableObject {
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func calculateIdealWidth(for text: String) -> CGFloat {
-        let basePadding: CGFloat = 30
-        let iconWidth: CGFloat = 20
-        let spacing: CGFloat = 6
-        let averageCharWidth: CGFloat = 7.5
-
-        let textWidth = CGFloat(text.count) * averageCharWidth
-        let totalWidth = basePadding + iconWidth + spacing + textWidth
-
-        return max(100, min(totalWidth, 300))
     }
 }

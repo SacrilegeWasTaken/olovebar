@@ -8,6 +8,8 @@ enum ExpandedControl: Equatable {
 }
 
 struct NotchControlCenterView: View {
+    let isNotchExpanded: Bool
+
     @ObservedObject var displayModel = GlobalModels.shared.displayBrightnessModel
     @ObservedObject var keyboardModel = GlobalModels.shared.keyboardBrightnessModel
     @ObservedObject var volumeModel = GlobalModels.shared.volumeModel
@@ -73,6 +75,18 @@ struct NotchControlCenterView: View {
             }
         }
         .frame(width: totalWidth, height: circleSize)
+        .task(id: isNotchExpanded) {
+            guard isNotchExpanded else { return }
+            while !Task.isCancelled {
+                displayModel.update()
+                keyboardModel.update()
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                } catch {
+                    return
+                }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("NotchControlCenterShouldCollapse"))) { _ in
             if expanded != .none {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {

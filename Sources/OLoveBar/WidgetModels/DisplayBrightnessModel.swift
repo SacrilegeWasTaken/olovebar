@@ -16,7 +16,6 @@ public final class DisplayBrightnessModel: ObservableObject {
     public static let shared = DisplayBrightnessModel()
     
     @Published var level: Float = 0.5
-    private var timer: Timer?
     
     private var getBrightnessFunc: DisplayServicesGetBrightnessFunc?
     private var setBrightnessFunc: DisplayServicesSetBrightnessFunc?
@@ -46,21 +45,13 @@ public final class DisplayBrightnessModel: ObservableObject {
         }
         
         update()
-        // Poll for external changes, but only while the notch UI that shows
-        // brightness is actually expanded.
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard NotchWindowState.shared.isExpanded else { return }
-                self?.update()
-            }
-        }
     }
     
     func update() {
         guard let getFunc = getBrightnessFunc else { return }
         var brightness: Float = 0.0
         let err = getFunc(CGMainDisplayID(), &brightness)
-        if err == 0 {
+        if err == 0, level != brightness {
             self.level = brightness
         }
     }

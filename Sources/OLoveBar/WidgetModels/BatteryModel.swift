@@ -14,8 +14,6 @@ final class BatteryModel: ObservableObject {
 
     @Published var percentage: Int = 0
     @Published var isCharging: Bool = false
-    @Published var state: String = ""
-    @Published var timeToFullCharge: String = ""
     @Published var isLowPowerMode: Bool = false
 
     nonisolated(unsafe) private var powerSourceLoop: CFRunLoopSource?
@@ -56,7 +54,7 @@ final class BatteryModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+                self?.updateLowPowerMode()
             }
         }
     }
@@ -69,19 +67,25 @@ final class BatteryModel: ObservableObject {
               let info = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() as? [String: Any]
         else { return }
         
-        isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        updateLowPowerMode()
 
-        if let capacity = info[kIOPSCurrentCapacityKey] as? Int {
-            self.percentage = capacity
+        if let capacity = info[kIOPSCurrentCapacityKey] as? Int, percentage != capacity {
+            percentage = capacity
         }
         
         if let state = info[kIOPSPowerSourceStateKey] as? String {
-            self.isCharging = (state == kIOPSACPowerValue)
-            self.state = state
+            let charging = state == kIOPSACPowerValue
+            if isCharging != charging {
+                isCharging = charging
+            }
         }
         
-        if let timeToFullCharge = info[kIOPSTimeToFullChargeKey] as? String {
-            self.timeToFullCharge = timeToFullCharge
+    }
+
+    private func updateLowPowerMode() {
+        let enabled = ProcessInfo.processInfo.isLowPowerModeEnabled
+        if isLowPowerMode != enabled {
+            isLowPowerMode = enabled
         }
     }
 }

@@ -55,7 +55,7 @@ struct NotchContentView: View {
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: Globals.notchHeight)
                     HStack {
-                        NotchControlCenterView()
+                        NotchControlCenterView(isNotchExpanded: state.isExpanded)
                             .padding(.vertical, 8)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

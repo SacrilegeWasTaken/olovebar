@@ -8,19 +8,15 @@ public final class KeyboardBrightnessModel: ObservableObject {
     public static let shared = KeyboardBrightnessModel()
     
     @Published var level: Float = 0.0
-    private var timer: Timer?
-    
     public init() {
-        self.level = KeyboardWrapper.getBrightness()
         update()
-        
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.update() }
-        }
     }
     
     func update() {
-        self.level = min(1.0, max(0.0, KeyboardWrapper.getBrightness()))
+        let brightness = min(1.0, max(0.0, KeyboardWrapper.getBrightness()))
+        if level != brightness {
+            level = brightness
+        }
     }
     
     func setBrightness(_ value: Float) {
