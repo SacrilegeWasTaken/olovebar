@@ -1,41 +1,62 @@
 import SwiftUI
-import MacroAPI
 import AppKit
 
-@LogFunctions(.Widgets([.aerospaceModel]))
 struct AerospaceWidgetView: View {
     @ObservedObject var config: Config
-
-
     @ObservedObject var model = GlobalModels.shared.aerospaceModel
 
-    
     var body: some View {
         LiquidGlassBackground(
             variant: GlassVariant.safe(from: config.widgetGlassVariant),
             cornerRadius: config.widgetCornerRadius
         ) {
+            ViewThatFits(in: .horizontal) {
+                workspaceButtons.fixedSize(horizontal: true, vertical: false)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        workspaceButtons
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: visibleFocus, initial: true) { _, focused in
+                        if let focused {
+                            proxy.scrollTo(focused)
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: config.widgetCornerRadius, style: .continuous))
+            .frame(height: config.widgetHeight)
+        }
+    }
+
+    private var visibleFocus: String? {
+        guard let focused = model.focused,
+              model.workspaces.contains(where: { $0.id == focused }) else { return nil }
+        return focused
+    }
+
+    private var workspaceButtons: some View {
         HStack(spacing: 2) {
-            let _ = debug("Updating UI. Focused: \(String(describing: model.focused))")
             ForEach(model.workspaces) { workspace in
-                Button(action: { model.focus(workspace.id) }) {
+                let isFocused = workspace.id == model.focused
+                Button {
+                    model.focus(workspace.id)
+                } label: {
                     HStack(spacing: 4) {
-                        // Workspace number with fixed width to prevent disappearing
                         Text(workspace.id)
-                            .font(.system(size: 12, weight: workspace.id == model.focused ? .semibold : .medium))
-                            .foregroundColor(.white)
-                            .frame(minWidth: 12, alignment: .center)
+                            .font(.system(size: 12, weight: isFocused ? .semibold : .medium))
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 12)
                             .fixedSize()
 
-                        // App icons
                         ForEach(workspace.apps) { app in
                             if let icon = app.icon {
                                 Image(nsImage: icon)
                                     .resizable()
-                                    .aspectRatio(contentMode: .fit)
+                                    .scaledToFit()
                                     .frame(width: 16, height: 16)
                                     .clipped()
-                                    .opacity(workspace.id == model.focused ? 1.0 : 0.75)
+                                    .opacity(isFocused ? 1.0 : 0.75)
                             }
                         }
                     }
@@ -43,41 +64,20 @@ struct AerospaceWidgetView: View {
                     .padding(.vertical, 4)
                     .frame(height: config.widgetHeight)
                     .background(
-                        ZStack {
-                            // Extra glow for active workspace
-                            if workspace.id == model.focused {
-                                LinearGradient(
-                                    gradient: Gradient(colors: [
-                                        Color.clear,
-                                        Color.clear,
-                                        Color.purple.opacity(0.1),
-                                        Color.purple.opacity(0.3),
-                                        Color.blue.opacity(0.3)
-                                    ]),
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            } else {
-                                LinearGradient(
-                                    gradient: Gradient(colors: [
-                                        Color.clear,
-                                        Color.gray.opacity(0.05),
-                                        Color.gray.opacity(0.2)
-                                    ]),
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            }
-                        }
+                        LinearGradient(
+                            colors: isFocused
+                                ? [.clear, .clear, .purple.opacity(0.1), .purple.opacity(0.3), .blue.opacity(0.3)]
+                                : [.clear, .clear, .gray.opacity(0.05), .gray.opacity(0.2)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
                     )
                     .clipShape(RoundedRectangle(cornerRadius: config.widgetCornerRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isFocused ? .isSelected : [])
+                .id(workspace.id)
             }
-        }
-        .background(.clear)
-        .clipShape(RoundedRectangle(cornerRadius: config.widgetCornerRadius, style: .continuous))
-        .frame(height: config.widgetHeight)
         }
     }
 }

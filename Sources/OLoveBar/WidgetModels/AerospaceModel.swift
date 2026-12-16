@@ -1,8 +1,6 @@
 import Foundation
 import SwiftUI
-import MacroAPI
 import AppKit
-import os
 
 struct WorkspaceInfo: Hashable, Identifiable {
     let id: String
@@ -11,8 +9,48 @@ struct WorkspaceInfo: Hashable, Identifiable {
 
 struct AppInfo: Hashable, Identifiable {
     let id: String
-    let bundleId: String
     let icon: NSImage?
+}
+
+private enum AerospaceAppIdentity: Hashable {
+    case bundle(String)
+    case process(pid_t)
+
+    var id: String {
+        switch self {
+        case .bundle(let bundleID): "bundle:\(bundleID)"
+        case .process(let pid): "pid:\(pid)"
+        }
+    }
+}
+
+private struct AerospaceWindowRow: Decodable {
+    let workspace: String
+    let bundleID: String
+    let pid: pid_t?
+
+    var app: AerospaceAppIdentity? {
+        if !bundleID.isEmpty, bundleID != "NULL-APP-BUNDLE-ID" {
+            return .bundle(bundleID)
+        }
+        return pid.map(AerospaceAppIdentity.process)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspace
+        case bundleID = "app-bundle-id"
+        case pid = "app-pid"
+    }
+}
+
+private struct AerospaceWorkspaceRow: Decodable {
+    let workspace: String
+    let isFocused: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case workspace
+        case isFocused = "workspace-is-focused"
+    }
 }
 
 /// Resolves and caches app icons off the main thread, pre-scaled to display size
@@ -20,7 +58,19 @@ struct AppInfo: Hashable, Identifiable {
 private actor AppIconCache {
     private var cache: [String: NSImage?] = [:]
 
-    func icon(for bundleId: String) -> NSImage? {
+    func icon(for app: AerospaceAppIdentity) -> NSImage? {
+        switch app {
+        case .bundle(let bundleId):
+            return bundleIcon(for: bundleId)
+        case .process(let pid):
+            if let icon = NSRunningApplication(processIdentifier: pid)?.icon {
+                return Self.downscale(icon, to: 32)
+            }
+            return NSImage(systemSymbolName: "app", accessibilityDescription: "Application")
+        }
+    }
+
+    private func bundleIcon(for bundleId: String) -> NSImage? {
         if let cached = cache[bundleId] {
             return cached
         }
@@ -63,134 +113,108 @@ private actor AppIconCache {
     }
 }
 
-/// Minimal localhost HTTP endpoint that AeroSpace's exec-on-workspace-change pings.
-/// An optional `focused=<workspace>` query parameter delivers the new focused
-/// workspace with the ping itself, ahead of any IPC round-trip.
-private final class WorkspaceChangeListener: @unchecked Sendable {
-    var onPing: (@Sendable (_ focused: String?) -> Void)?
-
-    private let port: in_port_t
-    private var serverSocket: Int32 = -1
-
-    init(port: in_port_t) {
-        self.port = port
-    }
-
-    func start() {
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.run()
-        }
-    }
-
-    func stop() {
-        if serverSocket >= 0 {
-            close(serverSocket)
-            serverSocket = -1
-        }
-    }
-
-    private func run() {
-        let sock = socket(AF_INET, SOCK_STREAM, 0)
-        guard sock >= 0 else {
-            fputs("[aerospace listener] failed to create socket: errno=\(errno)\n", stderr)
-            return
-        }
-
-        var yes: Int32 = 1
-        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-
-        let bindResult = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard bindResult == 0 else {
-            fputs("[aerospace listener] cannot bind localhost:\(port) (errno=\(errno)); workspace-change pings disabled\n", stderr)
-            close(sock)
-            return
-        }
-
-        guard listen(sock, 5) == 0 else {
-            fputs("[aerospace listener] listen failed: errno=\(errno)\n", stderr)
-            close(sock)
-            return
-        }
-
-        serverSocket = sock
-
-        while true {
-            let client = accept(sock, nil, nil)
-            if client < 0 {
-                if errno == EINTR { continue }
-                // Socket closed (stop()) or unrecoverable error: end the thread
-                // instead of spinning on a failing accept.
-                break
-            }
-
-            let focused = Self.readFocusedParameter(client)
-            let response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
-            _ = response.withCString { write(client, $0, strlen($0)) }
-            close(client)
-
-            onPing?(focused)
-        }
-
-        close(sock)
-    }
-
-    private static func readFocusedParameter(_ fd: Int32) -> String? {
-        var timeout = timeval(tv_sec: 0, tv_usec: 200_000)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        let bytesRead = read(fd, &buffer, buffer.count)
-        guard bytesRead > 0,
-              let text = String(bytes: buffer[0..<bytesRead], encoding: .utf8),
-              let requestLine = text.components(separatedBy: "\r\n").first,
-              let paramRange = requestLine.range(of: "focused=") else {
-            return nil
-        }
-
-        let rawValue = requestLine[paramRange.upperBound...].prefix { $0 != " " && $0 != "&" }
-        guard !rawValue.isEmpty else { return nil }
-        return String(rawValue).removingPercentEncoding ?? String(rawValue)
-    }
-}
-
 @MainActor
-@LogFunctions(.Widgets([.aerospaceModel]))
 final class AerospaceModel: ObservableObject {
     @Published var workspaces: [WorkspaceInfo] = []
     @Published var focused: String?
 
     private let client = AerospaceClient.shared
     private let iconCache = AppIconCache()
-    private let listener = WorkspaceChangeListener(port: 43551) // TODO: make configurable
+    private var eventTask: Task<Void, Never>?
+    private var reconciliationTask: Task<Void, Never>?
+    private static let reconciliationInterval = Duration.seconds(10)
+    private var lastRefreshRequest = ContinuousClock.now
+    private var confirmedFocus: String?
+    private var focusGeneration = 0
     private var updateTask: Task<Void, Never>?
     private var pendingUpdateRequested = false
 
     init() {
-        listener.onPing = { [weak self] focused in
-            Task { @MainActor in
-                guard let self else { return }
-                if let focused {
-                    self.focused = focused
+        eventTask = Task { [weak self, client] in
+            let clock = ContinuousClock()
+            var delay = 1
+            while !Task.isCancelled {
+                let started = clock.now
+                do {
+                    try await client.watchWorkspaces { [weak self] event in
+                        await self?.handleWorkspaceEvent(event)
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
                 }
-                self.requestUpdate()
+                self?.stopReconciliation()
+                if clock.now - started >= .seconds(30) {
+                    delay = 1
+                }
+                do {
+                    try await Task.sleep(for: .seconds(delay))
+                } catch {
+                    return
+                }
+                delay = min(delay * 2, 30)
             }
         }
-        listener.start()
         setupWorkspaceNotifications()
         requestUpdate()
     }
 
     deinit {
-        listener.stop()
+        eventTask?.cancel()
+        reconciliationTask?.cancel()
+    }
+
+    private func handleWorkspaceEvent(_ event: AerospaceWorkspaceEvent) {
+        switch event.kind {
+        case "focused-workspace-changed", "focused-monitor-changed", "focus-changed":
+            if let workspace = event.workspace {
+                confirmWorkspaceFocus(workspace)
+            }
+        case "window-detected":
+            break
+        default:
+            return
+        }
+        requestUpdate()
+        startReconciliation()
+    }
+
+    private func confirmWorkspaceFocus(_ workspace: String) {
+        if confirmedFocus != workspace {
+            confirmedFocus = workspace
+            focusGeneration += 1
+        }
+        if focused != workspace {
+            focused = workspace
+        }
+    }
+
+    private var nextReconciliation: ContinuousClock.Instant {
+        lastRefreshRequest + Self.reconciliationInterval
+    }
+
+    private func startReconciliation() {
+        guard reconciliationTask == nil else { return }
+        // AeroSpace has no subscription event for every close, move or config change.
+        reconciliationTask = Task { [weak self] in
+            let clock = ContinuousClock()
+            while let deadline = self?.nextReconciliation {
+                do {
+                    try await clock.sleep(until: deadline)
+                    try Task.checkCancellation()
+                } catch {
+                    return
+                }
+                guard let self else { return }
+                if clock.now >= self.nextReconciliation {
+                    self.requestUpdate()
+                }
+            }
+        }
+    }
+
+    private func stopReconciliation() {
+        reconciliationTask?.cancel()
+        reconciliationTask = nil
     }
 
     private func setupWorkspaceNotifications() {
@@ -199,7 +223,8 @@ final class AerospaceModel: ObservableObject {
             NSWorkspace.didLaunchApplicationNotification,
             NSWorkspace.didUnhideApplicationNotification,
             NSWorkspace.didHideApplicationNotification,
-            NSWorkspace.didTerminateApplicationNotification
+            NSWorkspace.didTerminateApplicationNotification,
+            NSWorkspace.activeSpaceDidChangeNotification
         ]
 
         notifications.forEach { name in
@@ -218,6 +243,7 @@ final class AerospaceModel: ObservableObject {
     /// Coalesces concurrent refresh requests: at most one update runs at a time,
     /// and at most one more is queued behind it.
     func requestUpdate() {
+        lastRefreshRequest = .now
         if updateTask != nil {
             pendingUpdateRequested = true
             return
@@ -235,55 +261,73 @@ final class AerospaceModel: ObservableObject {
     }
 
     private func performUpdate() async {
+        let generation = focusGeneration
         do {
             let windowsAnswer = try await client.request(
-                args: ["list-windows", "--all", "--format", "%{workspace}|%{app-bundle-id}"]
+                args: ["list-windows", "--all", "--format", "%{workspace}%{app-bundle-id}%{app-pid}", "--json"]
             )
             let workspacesAnswer = try await client.request(
-                args: ["list-workspaces", "--all", "--format", "%{workspace}|%{workspace-is-focused}"]
+                args: ["list-workspaces", "--all", "--format", "%{workspace}%{workspace-is-focused}", "--json"]
             )
 
-            var workspaceMap: [String: Set<String>] = [:]
-            for line in windowsAnswer.stdout.components(separatedBy: .newlines) where !line.isEmpty {
-                let parts = line.components(separatedBy: "|")
-                guard parts.count == 2 else { continue }
-                workspaceMap[parts[0], default: []].insert(parts[1])
+            let decoder = JSONDecoder()
+            let windows = try decoder.decode([AerospaceWindowRow].self, from: Data(windowsAnswer.stdout.utf8))
+            let workspaces = try decoder.decode([AerospaceWorkspaceRow].self, from: Data(workspacesAnswer.stdout.utf8))
+            var workspaceMap: [String: Set<AerospaceAppIdentity>] = [:]
+            for window in windows {
+                if let app = window.app {
+                    workspaceMap[window.workspace, default: []].insert(app)
+                }
             }
 
+            let existingIcons = Dictionary(
+                self.workspaces.flatMap(\.apps).compactMap { app in app.icon.map { (app.id, $0) } },
+                uniquingKeysWith: { first, _ in first }
+            )
             var workspaceInfos: [WorkspaceInfo] = []
-            var focusedWorkspace: String?
-            for line in workspacesAnswer.stdout.components(separatedBy: .newlines) where !line.isEmpty {
-                let parts = line.components(separatedBy: "|")
-                guard let workspaceId = parts.first else { continue }
-                if parts.count == 2, parts[1] == "true" {
-                    focusedWorkspace = workspaceId
-                }
-
-                let bundleIds = workspaceMap[workspaceId] ?? []
+            for row in workspaces {
+                let identities = workspaceMap[row.workspace] ?? []
                 var apps: [AppInfo] = []
-                for bundleId in bundleIds.sorted() {
-                    let icon = await iconCache.icon(for: bundleId)
-                    apps.append(AppInfo(id: bundleId, bundleId: bundleId, icon: icon))
+                for identity in identities.sorted(by: { $0.id < $1.id }) {
+                    let icon: NSImage?
+                    if let existingIcon = existingIcons[identity.id] {
+                        icon = existingIcon
+                    } else {
+                        icon = await iconCache.icon(for: identity)
+                    }
+                    apps.append(AppInfo(id: identity.id, icon: icon))
                 }
-                workspaceInfos.append(WorkspaceInfo(id: workspaceId, apps: apps))
+                workspaceInfos.append(WorkspaceInfo(id: row.workspace, apps: apps))
             }
 
-            self.workspaces = workspaceInfos
-            if let focusedWorkspace {
-                self.focused = focusedWorkspace
+            if self.workspaces != workspaceInfos {
+                self.workspaces = workspaceInfos
             }
-            debug("Focused workspace: \(String(describing: focusedWorkspace))")
+            let focusedWorkspace = workspaces.first(where: \.isFocused)?.workspace
+            if focusGeneration == generation {
+                confirmedFocus = focusedWorkspace
+                if focused != focusedWorkspace {
+                    focused = focusedWorkspace
+                }
+            }
         } catch {
             fputs("[aerospace socket error] \(error)\n", stderr)
         }
     }
 
     func focus(_ id: String) {
-        // Optimistically update focused to feel instant, then confirm via IPC.
+        focusGeneration += 1
+        let generation = focusGeneration
         focused = id
         Task { [weak self] in
             guard let self else { return }
-            _ = try? await self.client.request(args: ["workspace", id])
+            do {
+                _ = try await self.client.request(args: ["workspace", id])
+            } catch {
+                if self.focusGeneration == generation {
+                    self.focused = self.confirmedFocus
+                }
+            }
             self.requestUpdate()
         }
     }

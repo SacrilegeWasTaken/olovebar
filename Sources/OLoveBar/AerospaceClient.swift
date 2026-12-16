@@ -34,11 +34,13 @@ struct AerospaceServerAnswer: Codable, Sendable {
 enum AerospaceClientError: Error, CustomStringConvertible {
     case cannotConnect(String)
     case invalidResponse(String)
+    case commandFailed(Int32, String)
 
     var description: String {
         switch self {
         case .cannotConnect(let details): "cannot connect to AeroSpace: \(details)"
         case .invalidResponse(let details): "invalid AeroSpace response: \(details)"
+        case .commandFailed(let code, let details): "AeroSpace command exited with \(code): \(details)"
         }
     }
 }
@@ -51,9 +53,10 @@ private func resolveAerospaceSocketPath() -> String? {
         return envPath
     }
 
-    let user = env["USER"] ?? NSUserName()
+    let user = NSUserName()
     let candidates = [
         "/tmp/bobko.aerospace-\(user).sock",
+        "/tmp/bobko.aerospace.debug-\(user).sock",
         "/tmp/bobko.aerospace.sock"
     ]
 
@@ -62,6 +65,17 @@ private func resolveAerospaceSocketPath() -> String? {
     }
 
     return nil
+}
+
+/// Workspace events received on a dedicated AeroSpace subscription connection.
+struct AerospaceWorkspaceEvent: Decodable, Sendable {
+    let kind: String
+    let workspace: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case kind = "_event"
+        case workspace
+    }
 }
 
 // The AeroSpace protocol uses native byte order for all UInt32 values.
@@ -86,7 +100,35 @@ actor AerospaceClient {
             return try await self.perform(args: args)
         }
         tail = task
-        return try await task.value
+        let answer = try await task.value
+        guard answer.exitCode == 0 else {
+            throw AerospaceClientError.commandFailed(answer.exitCode, answer.stderr)
+        }
+        return answer
+    }
+
+    /// Receives events until the server disconnects or the caller cancels.
+    func watchWorkspaces(onEvent: @Sendable (AerospaceWorkspaceEvent) async -> Void) async throws {
+        let connection = try makeConnection()
+        defer { connection.cancel() }
+        try await withTaskCancellationHandler {
+            let firstFrame = try await withDeadline(3.0, on: connection) {
+                try await handshake(connection)
+                try await Self.sendRequest(
+                    ["subscribe", "focused-workspace-changed", "focused-monitor-changed", "focus-changed", "window-detected"],
+                    over: connection
+                )
+                return try await Self.receiveFrame(connection)
+            }
+            let decoder = JSONDecoder()
+            await onEvent(try decoder.decode(AerospaceWorkspaceEvent.self, from: firstFrame))
+            while !Task.isCancelled {
+                let frame = try await Self.receiveFrame(connection)
+                await onEvent(try decoder.decode(AerospaceWorkspaceEvent.self, from: frame))
+            }
+        } onCancel: {
+            connection.cancel()
+        }
     }
 
     private func perform(args: [String]) async throws -> AerospaceServerAnswer {
@@ -111,21 +153,10 @@ actor AerospaceClient {
             return connection
         }
 
-        guard let socketPath = resolveAerospaceSocketPath() else {
-            throw AerospaceClientError.cannotConnect("socket not found in /tmp (check that AeroSpace is running)")
-        }
-
-        let connection = NWConnection(to: .unix(path: socketPath), using: .tcp)
+        let connection = try makeConnection()
         do {
             try await withDeadline(2.0, on: connection) {
-                try await Self.awaitReady(connection, queue: self.queue)
-                try await Self.send(connection, uint32Data(aerospaceProtocolVersion))
-                let serverVersion = try await Self.readUInt32(connection)
-                guard serverVersion == aerospaceProtocolVersion else {
-                    throw AerospaceClientError.invalidResponse(
-                        "incompatible socket protocol version: server \(serverVersion), client \(aerospaceProtocolVersion)"
-                    )
-                }
+                try await handshake(connection)
             }
         } catch {
             connection.cancel()
@@ -136,29 +167,47 @@ actor AerospaceClient {
         return connection
     }
 
-    private func roundTrip(args: [String], over connection: NWConnection) async throws -> AerospaceServerAnswer {
-        let payload = try JSONEncoder().encode(AerospaceClientRequest(args: args, stdin: ""))
+    private func makeConnection() throws -> NWConnection {
+        guard let socketPath = resolveAerospaceSocketPath() else {
+            throw AerospaceClientError.cannotConnect("socket not found in /tmp (check that AeroSpace is running)")
+        }
+        return NWConnection(to: .unix(path: socketPath), using: .tcp)
+    }
 
+    private func handshake(_ connection: NWConnection) async throws {
+        try await Self.awaitReady(connection, queue: queue)
+        try await Self.send(connection, uint32Data(aerospaceProtocolVersion))
+        let serverVersion = try await Self.readUInt32(connection)
+        guard serverVersion == aerospaceProtocolVersion else {
+            throw AerospaceClientError.invalidResponse(
+                "incompatible socket protocol version: server \(serverVersion), client \(aerospaceProtocolVersion)"
+            )
+        }
+    }
+
+    private func roundTrip(args: [String], over connection: NWConnection) async throws -> AerospaceServerAnswer {
         let answerData = try await withDeadline(3.0, on: connection) {
-            try await Self.send(connection, uint32Data(UInt32(payload.count)) + payload)
-            let answerLength = try await Self.readUInt32(connection)
-            return try await Self.receive(connection, exactly: Int(answerLength))
+            try await Self.sendRequest(args, over: connection)
+            return try await Self.receiveFrame(connection)
         }
 
-        let answer: AerospaceServerAnswer
         do {
-            answer = try JSONDecoder().decode(AerospaceServerAnswer.self, from: answerData)
+            return try JSONDecoder().decode(AerospaceServerAnswer.self, from: answerData)
         } catch {
             throw AerospaceClientError.invalidResponse(
                 "cannot decode: \(String(data: answerData, encoding: .utf8) ?? "<non-utf8>")"
             )
         }
+    }
 
-        if answer.exitCode != 0 {
-            fputs("[aerospace socket] exit=\(answer.exitCode) stderr=\(answer.stderr)\n", stderr)
-        }
+    private static func sendRequest(_ args: [String], over connection: NWConnection) async throws {
+        let payload = try JSONEncoder().encode(AerospaceClientRequest(args: args, stdin: ""))
+        try await send(connection, uint32Data(UInt32(payload.count)) + payload)
+    }
 
-        return answer
+    private static func receiveFrame(_ connection: NWConnection) async throws -> Data {
+        let length = try await readUInt32(connection)
+        return try await receive(connection, exactly: Int(length))
     }
 
     /// Runs `body`; if it does not finish within `seconds`, cancels the connection,
