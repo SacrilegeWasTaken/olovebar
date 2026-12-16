@@ -11,14 +11,19 @@
   <img src="Resources/logobgfree.png" alt="OLoveBar Icon" width="512" />
 </p>
 
-All widgets are clickable and behave like native macOS menu bar widgets. You can customize the glass style of the menu bar via the **config menu** (right-click on the Apple logo widget), including:
+All widgets are clickable and behave like native macOS menu bar widgets.
+Right-click the Apple logo and choose **Settings…** to open the native settings
+window. Use **Bar & Notch**, **Widgets**, or **Notifications** to adjust those
+parts of the app, then click **Save** to keep your changes.
 
-- Widget types
-- Widget arrangement
-- Widget width
-- Corner rounding
+The **AeroSpace widget** subscribes to workspace and window events over AeroSpace's
+Unix socket. It shows workspaces across displays and checks for updates after
+10 seconds without a refresh to catch moves and closes without an event.
+Existing shell callbacks to OLoveBar's localhost port 43551 can be removed.
 
-The **Aerospace widget** is updated via shell only, but it will be fully configurable soon.
+Open the **Notes** widget and expand a note to edit its title. The dot beside
+the icon is yellow when today's list has incomplete notes and green when all
+of today's notes are complete.
 
 ---
 
@@ -65,7 +70,7 @@ The **Aerospace widget** is updated via shell only, but it will be fully configu
 ## Requirements
 
 - macOS 26+
-- [AeroSpace](https://github.com/nikitabobko/AeroSpace) window manager
+- [AeroSpace](https://github.com/nikitabobko/AeroSpace) 0.21 or newer for the workspace widget
 
 ---
 
