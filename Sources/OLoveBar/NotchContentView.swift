@@ -45,8 +45,10 @@ struct NotchContentView: View {
         VStack(spacing: 0) {
             HStack {
                 HStack { // Player
-                    PlayerWidgetView()
-                        .padding(.leading, 16)
+                    if config.showNotchPlayerWidget {
+                        PlayerWidgetView()
+                            .padding(.leading, 16)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -55,24 +57,31 @@ struct NotchContentView: View {
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: Globals.notchHeight)
                     HStack {
-                        NotchControlCenterView(isNotchExpanded: state.isExpanded)
-                            .padding(.vertical, 8)
+                        if config.showNotchControlsWidget {
+                            NotchControlCenterView(isNotchExpanded: state.isExpanded)
+                                .padding(.vertical, 8)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: Globals.notchWidth)
 
-                HStack { // Other menu controls
-
+                HStack {
+                    if config.showCalendarWidget || config.showNotesWidget {
+                        NotchCarouselView(showCalendar: config.showCalendarWidget, showNotes: config.showNotesWidget, isExpanded: state.isExpanded)
+                            .padding(.trailing, 16)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 0) {
-                MenuWidgetView(config: config)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                if config.showNotchMenuWidget {
+                    MenuWidgetView(config: config)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: config.widgetHeight)
             .onPreferenceChange(MenuWidthPreferenceKey.self) { width in

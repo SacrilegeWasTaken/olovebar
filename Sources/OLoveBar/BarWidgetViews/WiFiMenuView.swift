@@ -375,6 +375,7 @@ private final class HoverRowView: NSView {
 
 // MARK: - Control targets
 
+@MainActor
 private final class SwitchTarget: NSObject {
     private let handler: (Bool) -> Void
     init(_ handler: @escaping (Bool) -> Void) { self.handler = handler }

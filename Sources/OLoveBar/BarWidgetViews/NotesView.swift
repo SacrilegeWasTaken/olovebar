@@ -19,7 +19,7 @@ struct NotesWidgetView: View {
                     if status.hasNotes {
                         Circle()
                             .fill(status.allCompleted ? Color.green : Color.yellow)
-                            .frame(width: 6, height: 6)
+                            .frame(width: 5, height: 5)
                             .offset(x: -9)
                             .accessibilityHidden(true)
                     }
@@ -65,12 +65,7 @@ struct NotesWidgetView: View {
               let contentView = window.contentView else { return }
         
         let menu = NotesMenuView.createMenu(model: model, config: config)
-        let menuWidth = menu.size.width
-        let widgetCenterX = widgetFrame.midX
-        let menuX = widgetCenterX - (menuWidth / 2)
-        let menuY: CGFloat = -12
-        
-        let point = CGPoint(x: menuX, y: menuY)
+        let point = NSPoint(x: widgetFrame.midX - menu.size.width / 2, y: -12)
         menu.popUp(positioning: nil, at: point, in: contentView)
     }
 }
@@ -81,24 +76,38 @@ final class NotesMenuView {
     static func createMenu(model: NotesModel, config: Config) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+
+        guard model.loadFinished, model.notesWritable else {
+            let message = !model.loadFinished ? "Loading notes…"
+                : model.storageWriteFailed ? "Notes could not be saved. Retry saving before editing."
+                : "Notes could not be loaded. Check the notes file before editing."
+            let item = NSMenuItem(title: message, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+            if model.loadFinished && !model.loadFailed {
+                let retry = NSMenuItem(title: "Retry Saving Notes", action: #selector(NotesSaveTarget.retry), keyEquivalent: "")
+                let target = NotesSaveTarget(model: model)
+                retry.target = target
+                objc_setAssociatedObject(retry, "target", target, .OBJC_ASSOCIATION_RETAIN)
+                menu.addItem(retry)
+            }
+            return menu
+        }
         
         let notesList = NotesListContainer(model: model)
+        notesList.hostingMenu = menu
         let delegate = NotesMenuDelegateTarget(model: model, notesList: notesList)
         menu.delegate = delegate
         objc_setAssociatedObject(menu, "delegate", delegate, .OBJC_ASSOCIATION_RETAIN)
         
-        let titleItem = NSMenuItem()
-        titleItem.view = createTitleView(text: "Notes")
-        menu.addItem(titleItem)
-        
-        let monthItem = NSMenuItem()
-        monthItem.view = createMonthLabel(model: model)
-        menu.addItem(monthItem)
-        
-        let datePickerItem = NSMenuItem()
-        datePickerItem.view = createDatePicker(model: model)
-        menu.addItem(datePickerItem)
-        
+        let headerItem = NSMenuItem()
+        headerItem.view = NativeNotesHeader(model: model)
+        menu.addItem(headerItem)
+
+        let datesItem = NSMenuItem()
+        datesItem.view = NativeNotesWeekView(model: model)
+        menu.addItem(datesItem)
+
         menu.addItem(.separator())
         
         let notesItem = NSMenuItem()
@@ -190,9 +199,9 @@ final class NotesMenuView {
     }
     
     private static func createInputField(model: NotesModel) -> NSView {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 36))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 42))
         
-        let textField = NSTextField(frame: NSRect(x: 12, y: 6, width: 296, height: 24))
+        let textField = NSTextField(frame: NSRect(x: 12, y: 7, width: 336, height: 28))
         textField.placeholderString = "Add a note title..."
         textField.font = .systemFont(ofSize: 13)
         textField.bezelStyle = .roundedBezel
@@ -312,17 +321,20 @@ private class DatePickerButton: NSButton {
 
 private class NotesListContainer: NSView {
     let model: NotesModel
+    weak var hostingMenu: NSMenu?
     private var cancellables = Set<AnyCancellable>()
     private let stackView: NSStackView
     private var expandedNotes = Set<UUID>()
     private var renderedNotes: [Note] = []
+    private var renderedDate = ""
+    private var trackingTimer: Timer?
     
     @MainActor
     init(model: NotesModel) {
         self.model = model
         self.stackView = NSStackView()
         
-        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 150))
+        super.init(frame: NSRect(x: 0, y: 0, width: 360, height: 270))
         
         let scrollView = NSScrollView(frame: bounds)
         scrollView.hasVerticalScroller = true
@@ -339,12 +351,17 @@ private class NotesListContainer: NSView {
         clipView.documentView = stackView
         
         NSLayoutConstraint.activate([
-            stackView.widthAnchor.constraint(equalToConstant: 304)
+            stackView.widthAnchor.constraint(equalToConstant: 344)
         ])
         
         addSubview(scrollView)
         
         rebuildNotes()
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshDuringTracking() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        trackingTimer = timer
         
         model.$notes
             .receive(on: DispatchQueue.main)
@@ -379,12 +396,28 @@ private class NotesListContainer: NSView {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    isolated deinit { trackingTimer?.invalidate() }
+
+    @MainActor
+    private func refreshDuringTracking() {
+        let notes = model.notesForSelectedDate()
+        guard renderedDate == model.dateString, renderedNotes.count == notes.count else {
+            rebuildNotes()
+            return
+        }
+        if zip(renderedNotes, notes).contains(where: { old, new in
+            old.id != new.id || old.completed != new.completed ||
+                (old.title != new.title && !expandedNotes.contains(old.id))
+        }) { rebuildNotes() }
+    }
     
     @MainActor
     private func rebuildNotes() {
         finishTitleEditing()
         let notes = model.notesForSelectedDate()
         self.renderedNotes = notes
+        self.renderedDate = model.dateString
         
         stackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
         
@@ -400,7 +433,7 @@ private class NotesListContainer: NSView {
             container.addSubview(emptyLabel)
             
             NSLayoutConstraint.activate([
-                container.widthAnchor.constraint(equalToConstant: 304),
+                container.widthAnchor.constraint(equalToConstant: 344),
                 container.heightAnchor.constraint(equalToConstant: 50),
                 emptyLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
                 emptyLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor)
@@ -434,7 +467,7 @@ private class NotesListContainer: NSView {
         objc_setAssociatedObject(checkbox, "target", checkboxTarget, .OBJC_ASSOCIATION_RETAIN)
         
         let expandButton = NSButton(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
-        expandButton.image = NSImage(systemSymbolName: isExpanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
+        expandButton.image = NSImage(systemSymbolName: isExpanded ? "chevron.up" : "chevron.down", accessibilityDescription: nil)
         expandButton.imagePosition = .imageOnly
         expandButton.isBordered = false
         expandButton.contentTintColor = .secondaryLabelColor
@@ -445,13 +478,13 @@ private class NotesListContainer: NSView {
         expandButton.action = #selector(NoteExpandTarget.toggle(_:))
         objc_setAssociatedObject(expandButton, "target", expandTarget, .OBJC_ASSOCIATION_RETAIN)
         
-        let titleLabel: NSTextField
+        let titleLabel: NSView
         if isExpanded {
             titleLabel = NoteTitleField(note: note, dateKey: dateKey, model: model)
         } else {
-            titleLabel = NSTextField(labelWithString: note.title)
+            let label = NSTextField(labelWithString: note.title)
             let titleClickGesture = NSClickGestureRecognizer(target: expandTarget, action: #selector(NoteExpandTarget.toggle(_:)))
-            titleLabel.addGestureRecognizer(titleClickGesture)
+            label.addGestureRecognizer(titleClickGesture)
 
             if note.completed {
                 let attributed = NSMutableAttributedString(string: note.title)
@@ -460,16 +493,18 @@ private class NotesListContainer: NSView {
                     .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                     .foregroundColor: NSColor.tertiaryLabelColor
                 ], range: range)
-                titleLabel.attributedStringValue = attributed
+                label.attributedStringValue = attributed
             }
+            label.font = .systemFont(ofSize: 13, weight: .semibold)
+            label.lineBreakMode = .byTruncatingTail
+            label.alignment = .left
+            titleLabel = label
         }
-        titleLabel.font = .systemFont(ofSize: 13)
-        titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.alignment = .left
         
-        let deleteButton = NSButton(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
-        deleteButton.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+        let deleteButton = NoteDoubleClickDeleteButton(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+        deleteButton.image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Delete note")
+        deleteButton.toolTip = "Double-click to delete note"
         deleteButton.imagePosition = .imageOnly
         deleteButton.isBordered = false
         deleteButton.bezelStyle = .texturedRounded
@@ -479,22 +514,43 @@ private class NotesListContainer: NSView {
         let deleteTarget = NoteDeleteTarget(noteId: note.id, model: model)
         deleteButton.target = deleteTarget
         deleteButton.action = #selector(NoteDeleteTarget.delete(_:))
+        deleteButton.isHidden = !isExpanded
         objc_setAssociatedObject(deleteButton, "target", deleteTarget, .OBJC_ASSOCIATION_RETAIN)
         
         container.addSubview(checkbox)
         container.addSubview(expandButton)
         container.addSubview(titleLabel)
         container.addSubview(deleteButton)
+        if !isExpanded {
+            let badge = NativeCommentCountBadge(
+                session: NotionCommentsWindowController.shared.session(noteID: note.id, notesModel: model)
+            )
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.trailingAnchor.constraint(equalTo: expandButton.leadingAnchor, constant: -5),
+                badge.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                badge.widthAnchor.constraint(equalToConstant: 32),
+                titleLabel.trailingAnchor.constraint(equalTo: badge.leadingAnchor, constant: -4)
+            ])
+        }
         
         if isExpanded {
+            let commentsView = NativeInlineCommentsView(
+                session: NotionCommentsWindowController.shared.session(noteID: note.id, notesModel: model)
+            )
+            commentsView.translatesAutoresizingMaskIntoConstraints = false
+
             let scrollView = NSScrollView()
             scrollView.hasVerticalScroller = true
             scrollView.autohidesScrollers = true
-            scrollView.borderType = .bezelBorder
+            scrollView.borderType = .noBorder
+            scrollView.drawsBackground = false
             scrollView.translatesAutoresizingMaskIntoConstraints = false
             
-            let bodyTextView = NSTextView()
+            let bodyTextView = NativeNoteBodyTextView()
             bodyTextView.string = note.body
+            bodyTextView.drawsBackground = false
             bodyTextView.font = .systemFont(ofSize: 12)
             bodyTextView.isEditable = true
             bodyTextView.isSelectable = true
@@ -506,6 +562,8 @@ private class NotesListContainer: NSView {
             scrollView.documentView = bodyTextView
             
             let bodyTarget = NoteBodyTarget(noteId: note.id, dateKey: dateKey, model: model, textView: bodyTextView)
+            let bodyHeight = scrollView.heightAnchor.constraint(equalToConstant: 26)
+            bodyTarget.heightConstraint = bodyHeight
             bodyTextView.delegate = bodyTarget
             
             NotificationCenter.default.addObserver(
@@ -517,55 +575,59 @@ private class NotesListContainer: NSView {
             objc_setAssociatedObject(bodyTextView, "target", bodyTarget, .OBJC_ASSOCIATION_RETAIN)
             
             container.addSubview(scrollView)
-            
+            container.addSubview(commentsView)
             NSLayoutConstraint.activate([
-                container.widthAnchor.constraint(equalToConstant: 304),
+                container.widthAnchor.constraint(equalToConstant: 344),
                 
                 checkbox.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
                 checkbox.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
                 checkbox.widthAnchor.constraint(equalToConstant: 18),
                 checkbox.heightAnchor.constraint(equalToConstant: 18),
                 
-                expandButton.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 4),
-                expandButton.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+                expandButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+                expandButton.centerYAnchor.constraint(equalTo: checkbox.centerYAnchor),
                 expandButton.widthAnchor.constraint(equalToConstant: 16),
                 expandButton.heightAnchor.constraint(equalToConstant: 16),
                 
-                titleLabel.leadingAnchor.constraint(equalTo: expandButton.trailingAnchor, constant: 4),
+                titleLabel.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 8),
                 titleLabel.trailingAnchor.constraint(equalTo: deleteButton.leadingAnchor, constant: -8),
-                titleLabel.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
-                titleLabel.heightAnchor.constraint(equalToConstant: 22),
+                titleLabel.centerYAnchor.constraint(equalTo: checkbox.centerYAnchor),
+                titleLabel.heightAnchor.constraint(equalToConstant: 18),
                 
-                scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+                scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 38),
                 scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
                 scrollView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
-                scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -4),
-                scrollView.heightAnchor.constraint(equalToConstant: 80),
+                scrollView.bottomAnchor.constraint(equalTo: commentsView.topAnchor, constant: -8),
+                bodyHeight,
+                commentsView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 38),
+                commentsView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+                commentsView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8),
                 
-                deleteButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-                deleteButton.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+                deleteButton.trailingAnchor.constraint(equalTo: expandButton.leadingAnchor, constant: -6),
+                deleteButton.centerYAnchor.constraint(equalTo: checkbox.centerYAnchor),
                 deleteButton.widthAnchor.constraint(equalToConstant: 20),
                 deleteButton.heightAnchor.constraint(equalToConstant: 20)
             ])
+            bodyTarget.resize()
         } else {
             NSLayoutConstraint.activate([
-                container.widthAnchor.constraint(equalToConstant: 304),
+                container.widthAnchor.constraint(equalToConstant: 344),
                 container.heightAnchor.constraint(equalToConstant: 28),
                 
                 checkbox.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
                 checkbox.centerYAnchor.constraint(equalTo: container.centerYAnchor),
                 checkbox.widthAnchor.constraint(equalToConstant: 18),
                 
-                expandButton.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 4),
+                expandButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
                 expandButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
                 expandButton.widthAnchor.constraint(equalToConstant: 16),
                 expandButton.heightAnchor.constraint(equalToConstant: 16),
                 
-                titleLabel.leadingAnchor.constraint(equalTo: expandButton.trailingAnchor, constant: 4),
-                titleLabel.trailingAnchor.constraint(equalTo: deleteButton.leadingAnchor, constant: -8),
+                titleLabel.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 8),
                 titleLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                titleLabel.heightAnchor.constraint(equalToConstant: 18),
                 
-                deleteButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+                deleteButton.trailingAnchor.constraint(equalTo: expandButton.leadingAnchor, constant: -6),
                 deleteButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
                 deleteButton.widthAnchor.constraint(equalToConstant: 20),
                 deleteButton.heightAnchor.constraint(equalToConstant: 20)
@@ -593,6 +655,8 @@ private class NotesListContainer: NSView {
         }
         rebuildNotes()
     }
+
+
 }
 
 private class NoteCheckboxTarget: NSObject {
@@ -625,6 +689,15 @@ private class NoteDeleteTarget: NSObject {
     }
 }
 
+@MainActor
+private final class NoteDoubleClickDeleteButton: NSButton {
+    override func mouseDown(with event: NSEvent) {
+        guard event.clickCount == 2, bounds.contains(convert(event.locationInWindow, from: nil)),
+              let action else { return }
+        NSApp.sendAction(action, to: target, from: self)
+    }
+}
+
 private class NoteExpandTarget: NSObject {
     let noteId: UUID
     weak var container: NotesListContainer?
@@ -640,9 +713,21 @@ private class NoteExpandTarget: NSObject {
     }
 }
 
+@MainActor
+private final class NotesSaveTarget: NSObject {
+    let model: NotesModel
+
+    init(model: NotesModel) {
+        self.model = model
+    }
+
+    @objc func retry() { model.save() }
+}
+
 private class NotesMenuDelegateTarget: NSObject, NSMenuDelegate {
     let model: NotesModel
     weak var notesList: NotesListContainer?
+    private var statusObservation: AnyCancellable?
 
     init(model: NotesModel, notesList: NotesListContainer) {
         self.model = model
@@ -650,64 +735,88 @@ private class NotesMenuDelegateTarget: NSObject, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        model.beginNotesEditing()
         model.selectDate(Date())
+        statusObservation = model.$notionStatus
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak menu] _ in
+                guard let self, !self.model.notesWritable else { return }
+                menu?.cancelTracking()
+            }
     }
 
     func menuDidClose(_ menu: NSMenu) {
+        statusObservation = nil
         notesList?.finishTitleEditing()
         model.flushSave()
+        model.endNotesEditing()
     }
 }
 
 @MainActor
-private final class NoteTitleField: NSTextField, NSTextFieldDelegate {
+private final class NoteTitleField: NSView, NSTextViewDelegate {
     private let noteID: UUID
     private let dateKey: String
     private let model: NotesModel
+    private let editor = NSTextView()
 
     init(note: Note, dateKey: String, model: NotesModel) {
         self.noteID = note.id
         self.dateKey = dateKey
         self.model = model
         super.init(frame: .zero)
-        stringValue = note.title
-        placeholderString = "Note title"
-        setAccessibilityLabel("Note title")
-        bezelStyle = .roundedBezel
-        isEditable = true
-        isSelectable = true
-        delegate = self
+        editor.string = note.title
+        editor.font = .systemFont(ofSize: 13, weight: .semibold)
+        editor.isRichText = false
+        editor.drawsBackground = false
+        editor.backgroundColor = .clear
+        editor.focusRingType = .none
+        editor.textContainerInset = .zero
+        editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainer?.maximumNumberOfLines = 1
+        editor.textContainer?.lineBreakMode = .byTruncatingTail
+        editor.isVerticallyResizable = false
+        editor.isHorizontallyResizable = false
+        editor.textContainer?.widthTracksTextView = true
+        editor.setAccessibilityLabel("Note title")
+        editor.delegate = self
+        editor.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(editor)
+        NSLayoutConstraint.activate([
+            editor.leadingAnchor.constraint(equalTo: leadingAnchor),
+            editor.trailingAnchor.constraint(equalTo: trailingAnchor),
+            editor.centerYAnchor.constraint(equalTo: centerYAnchor),
+            editor.heightAnchor.constraint(equalToConstant: 16)
+        ])
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func finishEditing() {
-        guard let value = currentEditor()?.string else { return }
-        abortEditing()
-        saveTitle(value)
+        if editor.window?.firstResponder === editor { editor.window?.makeFirstResponder(nil) }
+        saveTitle()
     }
 
-    func controlTextDidEndEditing(_ notification: Notification) {
-        saveTitle(stringValue)
-    }
+    func textDidEndEditing(_ notification: Notification) { saveTitle() }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+    func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
         switch command {
         case #selector(NSResponder.insertNewline(_:)):
             finishEditing()
         case #selector(NSResponder.cancelOperation(_:)):
-            abortEditing()
+            if let previous = model.notes[dateKey]?.first(where: { $0.id == noteID })?.title {
+                editor.string = previous
+            }
+            editor.window?.makeFirstResponder(nil)
         default:
             return false
         }
         return true
     }
 
-    private func saveTitle(_ value: String) {
-        if let title = model.updateNoteTitle(id: noteID, dateKey: dateKey, title: value) {
-            stringValue = title
+    private func saveTitle() {
+        if let title = model.updateNoteTitle(id: noteID, dateKey: dateKey, title: editor.string), editor.string != title {
+            editor.string = title
         }
     }
 }
@@ -717,6 +826,7 @@ private class NoteBodyTarget: NSObject, NSTextViewDelegate, @unchecked Sendable 
     let dateKey: String
     let model: NotesModel
     weak var textView: NSTextView?
+    var heightConstraint: NSLayoutConstraint?
     
     init(noteId: UUID, dateKey: String, model: NotesModel, textView: NSTextView) {
         self.noteId = noteId
@@ -730,6 +840,7 @@ private class NoteBodyTarget: NSObject, NSTextViewDelegate, @unchecked Sendable 
         if let string = textView?.string {
             model.updateNoteBody(id: noteId, dateKey: dateKey, body: string, debounceSave: true)
         }
+        resize()
     }
     
     @MainActor
@@ -737,6 +848,14 @@ private class NoteBodyTarget: NSObject, NSTextViewDelegate, @unchecked Sendable 
         if let string = textView?.string {
             model.updateNoteBody(id: noteId, dateKey: dateKey, body: string, debounceSave: false)
         }
+    }
+
+    @MainActor
+    func resize() {
+        guard let textView, let layout = textView.layoutManager, let container = textView.textContainer else { return }
+        layout.ensureLayout(for: container)
+        heightConstraint?.constant = min(120, max(24, ceil(layout.usedRect(for: container).height + 12)))
+        textView.needsDisplay = true
     }
 }
 

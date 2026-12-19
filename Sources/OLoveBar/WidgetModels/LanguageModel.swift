@@ -26,7 +26,11 @@ final class LanguageModel: ObservableObject {
                 // Double check to avoid rapid clicking bug due to async context
                 guard let self else { return }
                 self.update()
-                try await Task.sleep(nanoseconds: 100_000_000)
+                do {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                } catch {
+                    return
+                }
                 self.update()
                 self.info("Language: \(self.current)")
             }

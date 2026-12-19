@@ -8,6 +8,7 @@ public final class Config: ObservableObject {
 
     private var path: String
     private var data: TOMLTable?
+    private let saveQueue = DispatchQueue(label: "OLoveBar.Config.save", qos: .utility)
 
     // MARK: - Window Configuration
     @Published public var barHeight: CGFloat = 35
@@ -41,6 +42,25 @@ public final class Config: ObservableObject {
     @Published public var leftSpacing: CGFloat = 8
     @Published public var showBatteryPercentage: Bool = true
     @Published public var showWiFiName: Bool = true
+
+    @Published public var showAppleLogoWidget: Bool = true
+    @Published public var showAerospaceWidget: Bool = true
+    @Published public var showActiveAppWidget: Bool = true
+    @Published public var showCalendarWidget: Bool = true
+    @Published public var showNotchPlayerWidget: Bool = true
+    @Published public var showNotchControlsWidget: Bool = true
+    @Published public var showNotchMenuWidget: Bool = true
+    @Published public var showNotesWidget: Bool = true
+    @Published public var showWiFiWidget: Bool = true
+    @Published public var showBatteryWidget: Bool = true
+    @Published public var showLanguageWidget: Bool = true
+    @Published public var showVolumeWidget: Bool = true
+    @Published public var showDateTimeWidget: Bool = true
+    @Published var leftWidgetOrder = ["apple", "aerospace", "active_app"]
+    @Published var rightWidgetOrder = ["notes", "wifi", "battery", "language", "volume", "date_time"]
+
+    @Published public var notionEnabled: Bool = false
+    @Published public var notionDataSourceID: String = ""
 
     // MARK: - Init
     init() {
@@ -84,7 +104,24 @@ public final class Config: ObservableObject {
         }
         load_window()
         load_widget()
+        if let widget = section("widget") {
+            let defaults = leftWidgetOrder + rightWidgetOrder
+            var used = Set<String>()
+            func parse(_ value: String?) -> [String] {
+                (value ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+                    .filter { defaults.contains($0) && used.insert($0).inserted }
+            }
+            if widget["left_order"]?.string != nil || widget["right_order"]?.string != nil {
+                leftWidgetOrder = parse(widget["left_order"]?.string)
+                rightWidgetOrder = parse(widget["right_order"]?.string)
+                rightWidgetOrder += defaults.filter { !used.contains($0) }
+            }
+        }
         load_notifications()
+        if let integration = section("notion") {
+            notionEnabled = integration["enabled"]?.bool ?? false
+            notionDataSourceID = integration["data_source_id"]?.string ?? ""
+        }
     }
 
 
@@ -169,7 +206,20 @@ public final class Config: ObservableObject {
             ],
             bools: [
                 ("show_battery_percentage", { self.showBatteryPercentage = $0 }),
-                ("show_wifi_name", { self.showWiFiName = $0 })
+                ("show_wifi_name", { self.showWiFiName = $0 }),
+                ("show_apple_logo_widget", { self.showAppleLogoWidget = $0 }),
+                ("show_aerospace_widget", { self.showAerospaceWidget = $0 }),
+                ("show_active_app_widget", { self.showActiveAppWidget = $0 }),
+                ("show_calendar_widget", { self.showCalendarWidget = $0 }),
+                ("show_notch_player_widget", { self.showNotchPlayerWidget = $0 }),
+                ("show_notch_controls_widget", { self.showNotchControlsWidget = $0 }),
+                ("show_notch_menu_widget", { self.showNotchMenuWidget = $0 }),
+                ("show_notes_widget", { self.showNotesWidget = $0 }),
+                ("show_wifi_widget", { self.showWiFiWidget = $0 }),
+                ("show_battery_widget", { self.showBatteryWidget = $0 }),
+                ("show_language_widget", { self.showLanguageWidget = $0 }),
+                ("show_volume_widget", { self.showVolumeWidget = $0 }),
+                ("show_date_time_widget", { self.showDateTimeWidget = $0 })
             ]
         )
     }
@@ -239,12 +289,30 @@ public final class Config: ObservableObject {
             widgetGlassVariant: widgetGlassVariant,
             showBatteryPercentage: showBatteryPercentage,
             showWiFiName: showWiFiName,
+            showAppleLogoWidget: showAppleLogoWidget,
+            showAerospaceWidget: showAerospaceWidget,
+            showActiveAppWidget: showActiveAppWidget,
+            showCalendarWidget: showCalendarWidget,
+            showNotchPlayerWidget: showNotchPlayerWidget,
+            showNotchControlsWidget: showNotchControlsWidget,
+            showNotchMenuWidget: showNotchMenuWidget,
+            showNotesWidget: showNotesWidget,
+            showWiFiWidget: showWiFiWidget,
+            showBatteryWidget: showBatteryWidget,
+            showLanguageWidget: showLanguageWidget,
+            showVolumeWidget: showVolumeWidget,
+            showDateTimeWidget: showDateTimeWidget,
+            leftWidgetOrder: leftWidgetOrder.joined(separator: ","),
+            rightWidgetOrder: rightWidgetOrder.joined(separator: ","),
+
+            notionEnabled: notionEnabled,
+            notionDataSourceID: notionDataSourceID,
             notificationsEnabled: notificationsEnabled,
             notificationsOffsetX: notificationsOffsetX,
             notificationsOffsetY: notificationsOffsetY
         )
 
-        DispatchQueue.global(qos: .utility).async {
+        saveQueue.async {
             let root = TOMLTable()
 
             // MARK: - Window section
@@ -276,9 +344,30 @@ public final class Config: ObservableObject {
                 "left_spacing": Double(snapshot.leftSpacing),
                 "glass_variant": snapshot.widgetGlassVariant,
                 "show_battery_percentage": snapshot.showBatteryPercentage,
-                "show_wifi_name": snapshot.showWiFiName
+                "show_wifi_name": snapshot.showWiFiName,
+                "show_apple_logo_widget": snapshot.showAppleLogoWidget,
+                "show_aerospace_widget": snapshot.showAerospaceWidget,
+                "show_active_app_widget": snapshot.showActiveAppWidget,
+                "show_calendar_widget": snapshot.showCalendarWidget,
+                "show_notch_player_widget": snapshot.showNotchPlayerWidget,
+                "show_notch_controls_widget": snapshot.showNotchControlsWidget,
+                "show_notch_menu_widget": snapshot.showNotchMenuWidget,
+                "show_notes_widget": snapshot.showNotesWidget,
+                "show_wifi_widget": snapshot.showWiFiWidget,
+                "show_battery_widget": snapshot.showBatteryWidget,
+                "show_language_widget": snapshot.showLanguageWidget,
+                "show_volume_widget": snapshot.showVolumeWidget,
+                "show_date_time_widget": snapshot.showDateTimeWidget,
+                "left_order": snapshot.leftWidgetOrder,
+                "right_order": snapshot.rightWidgetOrder
             ]
             root["widget"] = widget
+
+            let notion: TOMLTable = [
+                "enabled": snapshot.notionEnabled,
+                "data_source_id": snapshot.notionDataSourceID
+            ]
+            root["notion"] = notion
 
             // MARK: - Notifications section
             let notifications: TOMLTable = [

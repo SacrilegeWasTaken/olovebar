@@ -27,23 +27,41 @@ struct BarContentView: View {
 
             HStack(spacing: 0) {
                 HStack(spacing: config.rightSpacing) {
-                    AppleLogoWidgetView(config: config, controller: settingsController, themeToggle: $themeToggle)
-                    AerospaceWidgetView(config: config)
-                    ActiveAppWidgetView(config: config)
+                    ForEach(config.leftWidgetOrder, id: \.self) { widget in
+                        widgetView(widget)
+                    }
                 }
                 
                 Spacer()
                 
                 HStack(spacing: config.leftSpacing) {
-                    NotesWidgetView(config: config)
-                    WiFiWidgetView(config: config)
-                    BatteryWidgetView(config: config)
-                    LanguageWidgetView(config: config)
-                    VolumeWidgetView(config: config)
-                    DateTimeWidgetView(config: config)
+                    ForEach(config.rightWidgetOrder, id: \.self) { widget in
+                        widgetView(widget)
+                    }
                 }
             }
         }
         .coordinateSpace(name: "BarRoot")
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("Settings…") { settingsController.show() }
+            Button("Quit OLoveBar") { NSApplication.shared.terminate(nil) }
+        }
     }
+    @ViewBuilder
+    private func widgetView(_ widget: String) -> some View {
+        switch widget {
+        case "apple": if config.showAppleLogoWidget { AppleLogoWidgetView(config: config, controller: settingsController, themeToggle: $themeToggle) }
+        case "aerospace": if config.showAerospaceWidget { AerospaceWidgetView(config: config) }
+        case "active_app": if config.showActiveAppWidget { ActiveAppWidgetView(config: config) }
+        case "notes": if config.showNotesWidget { NotesWidgetView(config: config) }
+        case "wifi": if config.showWiFiWidget { WiFiWidgetView(config: config) }
+        case "battery": if config.showBatteryWidget { BatteryWidgetView(config: config) }
+        case "language": if config.showLanguageWidget { LanguageWidgetView(config: config) }
+        case "volume": if config.showVolumeWidget { VolumeWidgetView(config: config) }
+        case "date_time": if config.showDateTimeWidget { DateTimeWidgetView(config: config) }
+        default: EmptyView()
+        }
+    }
+
 }

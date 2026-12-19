@@ -34,6 +34,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setupWindows()
         subscribeNotifications()
 
+        if config?.notionEnabled == true {
+            _ = GlobalModels.shared.notesModel
+        }
+
         if let config = config {
             notificationPlacementController = NotificationPlacementController(config: config)
         }
