@@ -136,6 +136,11 @@ final class NotchWindow: NSWindow, WindowMarker {
         })
     }
     
+    func menuPresentationEnded() {
+        guard !state.isAnimating else { return }
+        checkMousePosition()
+    }
+
     private func checkMousePosition() {
         guard let window = NSApp.windows.first(where: { $0 == self }) else { return }
         let mouseLocation = NSEvent.mouseLocation

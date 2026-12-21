@@ -10,14 +10,12 @@ struct ActiveAppWidgetView: View {
     @ObservedObject var activeAppModel = GlobalModels.shared.activeAppModel
 
 
-    @State private var showMenuBar: Bool = false
+    @State private var anchor = ApplicationMenuAnchor()
 
 
     var body: some View {
         Button(action: {
-            withAnimation {
-                showMenuBar.toggle()
-            }
+            CurrentAppMenuPresenter.shared.toggle(below: anchor, model: activeAppModel)
         }) {
             HStack(spacing: 8) {
                 Text(activeAppModel.appName)
@@ -42,5 +40,8 @@ struct ActiveAppWidgetView: View {
             .contentShape(Rectangle()) 
         }
         .buttonStyle(.plain)
+        .background(ApplicationMenuAnchorAccessor(anchor: anchor))
+        .accessibilityHint("Show application menus")
+        .onDisappear { CurrentAppMenuPresenter.shared.closeIfAnchored(to: anchor) }
     }
 }
