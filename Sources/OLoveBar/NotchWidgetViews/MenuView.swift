@@ -19,12 +19,12 @@ struct MenuWidgetView: View {
         let available = notchState.expandedContentSize.width > 0
             ? notchState.expandedContentSize.width : config.notchMinimumWidth
         let estimated = ApplicationMenuStrip.estimatedWidth(
-            items: activeAppModel.menuItems.filter { !$0.isApplicationMenu }, config: config)
+            items: activeAppModel.menuItems, config: config)
         let width = min(max(1, measuredWidth > 0 ? measuredWidth : estimated), available)
 
         ScrollView(.horizontal) {
             ApplicationMenuStrip(model: activeAppModel, presenter: presenter, config: config,
-                                 includeApplicationMenu: false, isInteractive: notchState.isExpanded,
+                                 isInteractive: notchState.isExpanded,
                                  textColor: .white)
                 .background(
                     GeometryReader { proxy in

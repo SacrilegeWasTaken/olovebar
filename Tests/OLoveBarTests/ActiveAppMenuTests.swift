@@ -148,3 +148,24 @@ import Testing
     #expect(!previous.hasSamePresentationIdentity(as: row(title: "Working", identity: replacement, duplicate: true)))
     #expect(previous.hasSamePresentationIdentity(as: row(title: "Working updated", identity: element, duplicate: true)))
 }
+
+@Test @MainActor func notchMenuStripIncludesApplicationRootInOriginalOrder() {
+    let session = UUID()
+    func root(_ title: String, index: Int, applicationMenu: Bool = false,
+              hidden: Bool = false, separator: Bool = false) -> MenuItemData {
+        MenuItemData(pid: 100, session: session,
+                     path: [MenuPathComponent(index: index, title: title, role: "AXMenuBarItem",
+                                              identifier: nil, duplicate: false)],
+                     pathElements: [], isApplicationMenu: applicationMenu, title: title, submenu: [],
+                     keyEquivalent: "", keyModifiers: [], shortcutGlyph: nil, markCharacter: nil,
+                     isEnabled: true, isSeparator: separator, isHidden: hidden, imageData: nil, element: nil)
+    }
+    let app = root("Kitty", index: 1, applicationMenu: true)
+    let file = root("File", index: 2)
+    let edit = root("Edit", index: 5)
+    let projected = ApplicationMenuStrip.visibleRoots(in: [app, file, root("Hidden", index: 3, hidden: true),
+                                                            root("", index: 4, separator: true), edit])
+    #expect(projected == [app, file, edit])
+    #expect(projected.first?.isApplicationMenu == true)
+    #expect(projected.first?.hasSubmenu == true)
+}

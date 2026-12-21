@@ -409,16 +409,19 @@ struct ApplicationMenuStrip: NSViewRepresentable {
     @ObservedObject var model: ActiveAppModel
     let presenter: ApplicationMenuPresenter
     let config: Config
-    let includeApplicationMenu: Bool
     let isInteractive: Bool
     let textColor: Color
 
     private var items: [MenuItemData] {
-        model.menuItems.filter { !$0.isHidden && !$0.isSeparator && (includeApplicationMenu || !$0.isApplicationMenu) }
+        Self.visibleRoots(in: model.menuItems)
+    }
+
+    static func visibleRoots(in items: [MenuItemData]) -> [MenuItemData] {
+        items.filter { !$0.isHidden && !$0.isSeparator }
     }
 
     static func estimatedWidth(items: [MenuItemData], config: Config) -> CGFloat {
-        let titlesWidth = items.filter { !$0.isHidden && !$0.isSeparator }
+        let titlesWidth = visibleRoots(in: items)
             .reduce(CGFloat(0)) { $0 + ApplicationMenuStripNativeView.buttonWidth($1) }
         return max(120, titlesWidth + config.leftSpacing + config.rightSpacing)
     }
