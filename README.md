@@ -22,6 +22,18 @@
 
 ![Expanded notch](Assets/notch.png)
 
+### Application menus
+
+Click the **Current App** widget to open a native dropdown of the active application's menus, with cascading File, Edit, View, and other submenus. The expanded notch provides a horizontal menu strip. Click a notch heading to open its menu, or move the pointer to another heading during tracking to switch menus. Scroll horizontally when the notch strip does not fit the available space. Use **Search Menus** in the Help menu to find commands.
+
+To read and run application menu commands, grant access to OLoveBar in **System Settings → Privacy & Security**. The setting is named:
+
+- **Accessibility** on macOS 26.
+- **Device Control and Data Access** on macOS 27.0–27.2.
+- **System & App Protection Override** on macOS 27.3 and later. Choose the individual applications you want OLoveBar to control, and allow access to those applications.
+
+Menu contents refresh on demand, including dynamic entries, shortcuts, enabled states, and checkmarks. Standard command icons use native AppKit imagery where available. Application-specific artwork and formatting depend on what the source application's accessibility interface exposes.
+
 ### Wi-Fi and sound controls
 
 - **Wi-Fi** shows connection status and signal strength in the bar. Click it to turn Wi-Fi on or off, scan nearby networks, connect to known or new networks, and click the connected network to disconnect. Expand **Other Networks** and select **Join Other Network…** to enter a hidden network manually. Nearby Instant Hotspot devices can be joined from **Personal Hotspots** when macOS makes them available. Hold Option while opening the menu to view and copy connection details or open Wireless Diagnostics. Network names and scanning depend on Location Services. If access is unavailable, the menu offers a link to the relevant privacy settings.
@@ -31,7 +43,14 @@ Use the macOS Wi-Fi, Bluetooth, or Sound settings for Instant Hotspot, additiona
 
 ## Installation
 
-Requires macOS 26 or later. [AeroSpace](https://github.com/nikitabobko/AeroSpace) 0.21+ is optional.
+Requires macOS 26.0 or later. [AeroSpace](https://github.com/nikitabobko/AeroSpace) 0.21+ is optional.
+
+OLoveBar's mandatory compatibility policy covers every macOS release from
+26.0 onward. Changes must preserve the minimum deployment target and support
+builds with the macOS 26 SDK and current SDK. Optional features that depend on
+a newer system service or particular hardware must degrade gracefully when
+unavailable. The project validates the oldest supported SDK, the current SDK,
+and available macOS runtimes, and reports any versions that could not be tested.
 
 ### Homebrew
 
@@ -63,7 +82,7 @@ Configure appearance, widget visibility and ordering, notifications, and integra
 Open settings on the display you want to customize.
 
 Configuration and local notes are stored in `~/.config/olovebar/`.
-Grant Accessibility, Calendar, and Location Services permissions as needed for the corresponding features.
+Grant control access using the version-specific privacy setting above, and Calendar and Location Services access as needed for the corresponding features.
 
 ### Notion
 
@@ -81,7 +100,7 @@ Create a [Notion integration](https://developers.notion.com/guides/notion-api/qu
 
 ## Build from source
 
-Requires Swift 6.2+, the macOS 26 SDK, and `uv`.
+Requires Swift 6.2+, the macOS 26 SDK or newer, and `uv`.
 
 ```sh
 make build

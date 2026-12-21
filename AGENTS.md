@@ -9,6 +9,24 @@ content, and `fd` for paths. Preserve existing edits. Use Sapling for version
 control. Commit, push, or merge only when the user explicitly requests that
 operation. Keep repository text and commit messages in English.
 
+## Platform compatibility (mandatory)
+
+OLoveBar must support every macOS release from 26.0 onward. All changes must
+preserve that requirement, including builds with the macOS 26 SDK and current
+SDK. Do not raise the minimum deployment target or introduce an API that
+requires a newer SDK or runtime without a compatible implementation.
+
+Verify both the API's SDK declaration and its runtime availability. A runtime
+availability check cannot make an undeclared SDK symbol compile. Guard
+optional private symbols and their ABI, and provide a safe fallback when
+they are unavailable. A missing optional capability must not break app startup
+or unrelated widget behavior.
+
+Follow the [compatibility validation](.agents/macos-validation.md#platform-compatibility)
+matrix with the oldest supported SDK, the current SDK, and available macOS
+runtimes. Report exactly which SDKs and runtimes were verified and which
+remain untested. Build success alone does not establish runtime compatibility.
+
 ## Choose a route
 
 | Requested outcome | Route |
