@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Release helper for OLoveBar (minimal, env‑driven).
+Release helper for OLoveBar.
 
 Responsibilities:
 - Read version from VERSION
@@ -8,17 +8,18 @@ Responsibilities:
 - Compute sha256 for the DMG
 - Generate / update Homebrew casks in $TAP_DIR/Casks:
   - olovebar@<version>.rb
-  - olovebar.rb (latest alias)
-- Commit and push changes in the tap repository.
+  - olovebar.rb (current release)
+- Commit the generated casks and push with Sapling.
 
 Usage:
 
-  TAP_DIR=/path/to/homebrew-tap uv run Script/Release.py
+  TAP_DIR=/path/to/homebrew-tap VERSION=1.0.0 uv run Script/Tap.py
 
 Environment:
-- TAP_DIR          (required) — путь до корня tap‑репозитория (где лежит Casks/).
-- CODEBERG_OWNER   (optional) — владелец на Codeberg для URL (default: sacrilegewastaken).
-- CODEBERG_REPO    (optional) — repo name на Codeberg для URL (default: olovebar).
+- VERSION          (required) — release version.
+- TAP_DIR          (required) — tap repository root containing Casks/.
+- CODEBERG_OWNER   (optional) — Codeberg owner (default: sacrilegewastaken).
+- CODEBERG_REPO    (optional) — Codeberg repository (default: olovebar).
 """
 
 from __future__ import annotations
@@ -59,11 +60,7 @@ def write_casks(
     casks_dir = tap_dir / "Casks"
     casks_dir.mkdir(parents=True, exist_ok=True)
 
-    versioned_path = casks_dir / f"olovebar@{version}.rb"
-    latest_path = casks_dir / "olovebar.rb"
-
-    # Versioned cask
-    versioned_template = """cask "olovebar@{version}" do
+    template = """cask "{token}" do
   version "{version}"
   sha256 "{sha256}"
 
@@ -84,58 +81,28 @@ def write_casks(
 
   app "OLoveBar.app", target: "#{{appdir}}/OLoveBar.app"
 
-  uninstall quit: "com.sacrilege.olovebar"
+  uninstall quit: "com.sacrilegewastaken.olovebar"
 
   zap trash: [
-    "~/Library/Preferences/com.sacrilege.olovebar.plist",
+    "~/Library/Preferences/com.sacrilegewastaken.olovebar.plist",
     "~/Library/Application Support/OLoveBar",
   ]
 end
-""".format(version=version, sha256=sha256, owner=owner, repo=repo)
+"""
 
-    # "Latest" alias cask
-    latest_template = """cask "olovebar" do
-  version :latest
-  sha256 "{sha256}"
-
-  url "https://codeberg.org/{owner}/{repo}/releases/download/latest/OLoveBar.dmg"
-  name "OLoveBar"
-  desc "Menu bar utility"
-  homepage "https://codeberg.org/{owner}/{repo}"
-
-  postflight do
-    if File.exist?("#{{staged_path}}/OLoveBar.app")
-      system "xattr", "-r", "-d", "com.apple.quarantine", "#{{staged_path}}/OLoveBar.app"
-    end
-
-    if File.exist?("#{{appdir}}/OLoveBar.app")
-      system "xattr", "-r", "-d", "com.apple.quarantine", "#{{appdir}}/OLoveBar.app"
-    end
-  end
-
-  app "OLoveBar.app", target: "#{{appdir}}/OLoveBar.app"
-
-  uninstall quit: "com.sacrilege.olovebar"
-
-  zap trash: [
-    "~/Library/Preferences/com.sacrilege.olovebar.plist",
-    "~/Library/Application Support/OLoveBar",
-  ]
-end
-""".format(sha256=sha256, owner=owner, repo=repo)
-
-    versioned_path.write_text(versioned_template, encoding="utf-8")
-    latest_path.write_text(latest_template, encoding="utf-8")
-
-    print(f"✅ Wrote {versioned_path}")
-    print(f"✅ Wrote {latest_path}")
+    for token in (f"olovebar@{version}", "olovebar"):
+        path = casks_dir / f"{token}.rb"
+        path.write_text(template.format(token=token, version=version, sha256=sha256,
+                                        owner=owner, repo=repo), encoding="utf-8")
+        print(f"✅ Wrote {path}")
 
 
-def git_commit_and_push(tap_dir: Path, version: str) -> None:
-    """Run git add/commit/push inside the tap repo directory."""
-    print(f"Running git add/commit/push in {tap_dir}...")
+def sl_commit_and_push(tap_dir: Path, version: str) -> None:
+    """Commit only the generated casks and push the tap's main branch."""
+    print(f"Running Sapling commit/push in {tap_dir}...")
+    paths = [f"Casks/olovebar@{version}.rb", "Casks/olovebar.rb"]
 
-    def run(cmd: list[str], allow_failure: bool = False) -> None:
+    def run(cmd: list[str]) -> str:
         result = subprocess.run(
             cmd,
             cwd=tap_dir,
@@ -146,20 +113,19 @@ def git_commit_and_push(tap_dir: Path, version: str) -> None:
         if result.stdout.strip():
             print(result.stdout.rstrip())
         if result.returncode != 0:
-            if allow_failure:
-                # Most common benign case: nothing to commit.
-                print(f"(ignored) {' '.join(cmd)} failed with code {result.returncode}:")
-                if result.stderr.strip():
-                    print(result.stderr.rstrip())
-            else:
-                print(f"ERROR: {' '.join(cmd)} failed with code {result.returncode}:", file=sys.stderr)
-                if result.stderr.strip():
-                    print(result.stderr.rstrip(), file=sys.stderr)
-                sys.exit(result.returncode)
+            print(f"ERROR: {' '.join(cmd)} failed with code {result.returncode}:", file=sys.stderr)
+            if result.stderr.strip():
+                print(result.stderr.rstrip(), file=sys.stderr)
+            sys.exit(result.returncode)
+        return result.stdout.strip()
 
-    run(["git", "add", "."], allow_failure=False)
-    run(["git", "commit", "-m", f"Update OLoveBar to version {version}"], allow_failure=True)
-    run(["git", "push"], allow_failure=False)
+    unknown = run(["sl", "status", "-u", "-n", "--", *paths]).splitlines()
+    if unknown:
+        run(["sl", "add", "--", *unknown])
+    if run(["sl", "status", "--", *paths]):
+        run(["sl", "commit", "-m", f"Update OLoveBar to version {version}", "--", *paths])
+    run(["sl", "path"])
+    run(["sl", "push", "--to", "main"])
     print("✅ Pushed changes to remote.")
 
 
@@ -187,7 +153,7 @@ def main() -> None:
     print(f"sha256: {sha_hex}")
 
     write_casks(tap_dir, version, sha_hex, owner=owner, repo=repo)
-    git_commit_and_push(tap_dir, version)
+    sl_commit_and_push(tap_dir, version)
 
 
 if __name__ == "__main__":

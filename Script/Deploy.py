@@ -51,6 +51,7 @@ def create_dmg(app_path, dmg_path):
             "-srcfolder", str(temp_dir),
             "-ov",
             "-format", "UDZO",
+            "-fs", "HFS+",
             str(dmg_path)
         ], check=True)
     except subprocess.CalledProcessError as e:
@@ -70,4 +71,4 @@ if __name__ == "__main__":
     
     args = parser.parse_args()
     
-    create_dmg(args.app, args.output)
+    raise SystemExit(0 if create_dmg(args.app, args.output) else 1)
