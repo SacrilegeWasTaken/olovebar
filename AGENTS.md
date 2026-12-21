@@ -27,6 +27,16 @@ matrix with the oldest supported SDK, the current SDK, and available macOS
 runtimes. Report exactly which SDKs and runtimes were verified and which
 remain untested. Build success alone does not establish runtime compatibility.
 
+## Efficient validation
+
+Follow the [validation strategy](.agents/macos-validation.md#validation-strategy)
+in every pipeline. Select checks by the actual affected inputs, use focused
+regressions during development, and reuse verified results across agents when
+their inputs and environment still match. Run the required final compatibility
+and release gates once for the final inputs. Do not repeat unchanged builds or
+tests solely because work passed between agents. Never skip or weaken a failing
+test to pass a gate.
+
 ## Choose a route
 
 | Requested outcome | Route |
