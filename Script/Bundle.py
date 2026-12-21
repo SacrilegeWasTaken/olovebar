@@ -86,7 +86,7 @@ def create_bundle(executable_path: Path, output_path: Path, bundle_id: str = "co
         print(f"Warning: Info.plist not found at {info_plist}")
     
     # Generate icon
-    icon_source = Path("Resources/logo.png")
+    icon_source = Path("Resources/logobgfree.png")
     if icon_source.exists():
         create_icon(icon_source, resources_dir)
     
