@@ -69,13 +69,15 @@ def write_casks(
   desc "Menu bar utility"
   homepage "https://codeberg.org/{owner}/{repo}"
 
-  postflight do
-    if File.exist?("#{{staged_path}}/OLoveBar.app")
-      system "xattr", "-r", "-d", "com.apple.quarantine", "#{{staged_path}}/OLoveBar.app"
+  postflight_steps do
+    if_path_exists "OLoveBar.app", base: :staged_path do
+      run "/usr/bin/xattr", args: ["-r", "-d", "com.apple.quarantine", "{{{{staged_path}}}}/OLoveBar.app"],
+                            must_succeed: false
     end
 
-    if File.exist?("#{{appdir}}/OLoveBar.app")
-      system "xattr", "-r", "-d", "com.apple.quarantine", "#{{appdir}}/OLoveBar.app"
+    if_path_exists "OLoveBar.app", base: :appdir do
+      run "/usr/bin/xattr", args: ["-r", "-d", "com.apple.quarantine", "{{{{appdir}}}}/OLoveBar.app"],
+                            must_succeed: false
     end
   end
 
