@@ -1,14 +1,12 @@
 {
-  description = "OLoveBar — несколько версий по феншую";
+  description = "OLoveBar packages for macOS";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
   outputs = { self, nixpkgs }: let
     system = "aarch64-darwin";
     pkgs   = import nixpkgs { inherit system; };
-    lib    = pkgs.lib;
-
-    mkOlovebar = { version, sha256 }: pkgs.stdenv.mkDerivation {
+    mkOlovebar = { version, sha256, useUndmg ? false }: (if useUndmg then pkgs.stdenvNoCC else pkgs.stdenv).mkDerivation ({
       pname   = "olovebar";
       inherit version;
 
@@ -17,22 +15,37 @@
         inherit sha256;
       };
 
-      installPhase = ''
+      dontUnpack = !useUndmg;
+
+      installPhase = if useUndmg then ''
+        runHook preInstall
+        mkdir -p "$out/Applications/OLoveBar.app"
+        cp -R . "$out/Applications/OLoveBar.app"
+        runHook postInstall
+      '' else ''
         mkdir -p $out/Applications
         hdiutil attach "$src" -mountpoint /Volumes/OLoveBar -nobrowse -quiet
         cp -R "/Volumes/OLoveBar/OLoveBar.app" "$out/Applications/OLoveBar.app"
         hdiutil detach "/Volumes/OLoveBar" -quiet
       '';
-    };
+    } // pkgs.lib.optionalAttrs useUndmg {
+      nativeBuildInputs = [ pkgs.undmg ];
+      sourceRoot = "OLoveBar.app";
+      dontFixup = true;
+    });
 
-    latestVersion = lib.strings.trim (builtins.readFile ./VERSION);
-    latestHash    = "sha256-u/0cpH7MrxIeJd3a8G4N+x/iHecLqrt/8oHXJBjP/0SEM=";
+    latestVersion = "1.0.0";
+    latestHash    = "sha256-h8NFF+cGDr/1KdxX0pUwbDwJ0msVozdlA/kNO30hQ+w=";
   in {
     packages.${system} = {
       olovebar = mkOlovebar {
         version = latestVersion;
         sha256  = latestHash;
+        useUndmg = true;
       };
+
+      olovebar_1_0_0 = self.packages.${system}.olovebar;
+      default = self.packages.${system}.olovebar;
 
       olovebar_0_3_5 = mkOlovebar {
         version = "0.3.5";
@@ -70,7 +83,5 @@
       };
     };
 
-    # чтобы nix сам понимал, кто тут главный
-    packages.${system}.default = self.packages.${system}.olovebar;
   };
 }
