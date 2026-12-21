@@ -24,6 +24,8 @@
 	<string>AppIcon</string>
 	<key>NSLocationUsageDescription</key>
 	<string>OLoveBar needs your location to read nearby Wi-Fi network names.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>OLoveBar uses Bluetooth to show battery levels for your connected headphones.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>OLoveBar uses your calendars to show events and create events you choose to save.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

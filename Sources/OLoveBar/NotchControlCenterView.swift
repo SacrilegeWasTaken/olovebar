@@ -29,7 +29,7 @@ struct NotchControlCenterView: View {
                 HStack(spacing: spacing) {
                     circleButton(icon: "sun.max.fill", type: .display, id: "display")
                     circleButton(icon: "light.min", type: .keyboard, id: "keyboard")
-                    circleButton(icon: volumeIcon, type: .volume, id: "volume")
+                    circleButton(icon: volumeModel.icon, type: .volume, id: "volume")
                 }
             } else {
                 if expanded == .display {
@@ -64,13 +64,14 @@ struct NotchControlCenterView: View {
                             get: { self.volumeModel.level },
                             set: { self.volumeModel.setVolume($0) }
                         ),
-                        icon: volumeIcon,
+                        icon: volumeModel.icon,
                         id: "volume",
                         expanded: $expanded,
                         animation: animation,
                         width: totalWidth,
                         height: circleSize
                     )
+                    .disabled(!volumeModel.canSetVolume)
                 }
             }
         }
@@ -117,18 +118,7 @@ struct NotchControlCenterView: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-    }
-    
-    var volumeIcon: String {
-        if volumeModel.isMuted || volumeModel.level == 0 {
-            return "speaker.slash.fill"
-        } else if volumeModel.level < 0.33 {
-            return "speaker.wave.1.fill"
-        } else if volumeModel.level < 0.66 {
-            return "speaker.wave.2.fill"
-        } else {
-            return "speaker.wave.3.fill"
-        }
+        .disabled(type == .volume && !volumeModel.canSetVolume)
     }
 }
 
