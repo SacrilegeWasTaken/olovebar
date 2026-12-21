@@ -120,7 +120,8 @@ def create_bundle(executable_path: Path, output_path: Path, bundle_id: str = "co
     
     # Create PkgInfo
     (output_path / "Contents" / "PkgInfo").write_text("APPL????")
-    
+    subprocess.run(["codesign", "--force", "--sign", "-", str(output_path)], check=True)
+
     print(f"✅ Created app bundle at {output_path}")
 
 
