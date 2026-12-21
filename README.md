@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL%20v3-blue" alt="GPL v3" /></a>
 </div>
 
-![OLoveBar desktop setup](Assets/unixprn.png)
+![OLoveBar desktop setup](Assets/collage.png)
 
 ## Features
 
