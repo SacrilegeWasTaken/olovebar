@@ -24,14 +24,14 @@ struct BatteryWidgetView: View {
                 ZStack {
                     ZStack(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 4)
-                            .stroke(.white.opacity(0.8), lineWidth: 0.85)
+                            .fill(.white.opacity(0.3))
                             .frame(width: 22, height: 11)
-                            .mask(Rectangle().frame(width: .infinity, height: .infinity).cornerRadius(3).blendMode(.overlay))
-                        
-                        RoundedRectangle(cornerRadius: 2.5)
+
+                        Rectangle()
                             .fill(batteryColor)
-                            .frame(width: max(2.5, CGFloat(model.percentage) / 100 * 19), height: 8)
-                            .padding(.leading, 1.5)
+                            .frame(width: 22 * min(1, max(0, CGFloat(model.percentage) / 100)), height: 11)
+                            .frame(width: 22, alignment: .leading)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
                             .animation(.easeInOut(duration: 0.3), value: model.percentage)
                     }
                     .mask(
