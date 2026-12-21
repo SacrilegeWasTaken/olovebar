@@ -8,6 +8,7 @@ struct CalendarEvent: Equatable, Sendable {
     let start: Date
     let end: Date
     let isAllDay: Bool
+    let url: URL?
 }
 
 struct CalendarAgendaEvent: Identifiable, Equatable, Sendable {
@@ -27,6 +28,19 @@ struct CalendarChoice: Identifiable, Equatable, Sendable {
 private final class CalendarStore: @unchecked Sendable {
     let queue = DispatchQueue(label: "OLoveBar.Calendar", qos: .utility)
     lazy var store = EKEventStore()
+}
+
+private func eventLink(_ event: EKEvent) -> URL? {
+    func isWebURL(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+    if let url = event.url, isWebURL(url) { return url }
+    guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+    for text in [event.location, event.notes].compactMap({ $0 }) {
+        let matches = detector.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        if let url = matches.compactMap(\.url).first(where: isWebURL) { return url }
+    }
+    return nil
 }
 
 @MainActor
@@ -234,7 +248,7 @@ final class CalendarModel: ObservableObject {
                 upcoming = store.events(matching: predicate)
                     .filter { $0.endDate > now && $0.status != .canceled }
                     .sorted { $0.startDate < $1.startDate }
-                    .map { CalendarEvent(id: "\($0.eventIdentifier ?? UUID().uuidString):\($0.startDate.timeIntervalSinceReferenceDate)", title: $0.title ?? "Untitled Event", start: $0.startDate, end: $0.endDate, isAllDay: $0.isAllDay) }
+                    .map { CalendarEvent(id: "\($0.eventIdentifier ?? UUID().uuidString):\($0.startDate.timeIntervalSinceReferenceDate)", title: $0.title ?? "Untitled Event", start: $0.startDate, end: $0.endDate, isAllDay: $0.isAllDay, url: eventLink($0)) }
                 next = upcoming.first(where: { !$0.isAllDay })
                 writableCalendars = store.calendars(for: .event)
                     .filter(\.allowsContentModifications)

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 private enum NotchPage: Hashable {
-    case calendar(String), note(UUID), calendarEmpty, notesEmpty
+    case summary, calendar(String), note(UUID), calendarEmpty, notesEmpty
 }
 
 struct NotchCarouselView: View {
@@ -12,21 +12,22 @@ struct NotchCarouselView: View {
 
     @ObservedObject private var calendar = GlobalModels.shared.calendarModel
     @ObservedObject private var notes = GlobalModels.shared.notesModel
-    @State private var selected: NotchPage = .calendarEmpty
+    @State private var selected: NotchPage = .summary
     @State private var direction = 1
     @State private var timerGeneration = 0
     @State private var delay: UInt64 = 5_000_000_000
     @State private var today = Date()
 
     private var pages: [NotchPage] {
-        var result: [NotchPage] = []
+        var result: [NotchPage] = showCalendar || showNotes ? [.summary] : []
         if showCalendar {
             let events = calendar.upcomingEvents.map { NotchPage.calendar($0.id) }
             result += events.isEmpty ? [.calendarEmpty] : events
         }
         if showNotes {
             let todayKey = notes.dateKey(for: today)
-            let items = notes.notes.keys.filter { $0 >= todayKey }.sorted().flatMap { notes.notes[$0] ?? [] }
+            let items = notes.notes.keys.filter { $0 >= todayKey }.sorted()
+                .flatMap { (notes.notes[$0] ?? []).filter(notes.isVisible) }
             let pages = items.map { NotchPage.note($0.id) }
             result += pages.isEmpty ? [.notesEmpty] : pages
         }
@@ -39,6 +40,7 @@ struct NotchCarouselView: View {
                 if pages.contains(selected) {
                     Group {
                         switch selected {
+                        case .summary: NowAndNextView(showCalendar: showCalendar, showNotes: showNotes)
                         case .calendar(let id):
                             CalendarWidgetView(displayedEvent: calendar.upcomingEvents.first { $0.id == id })
                         case .calendarEmpty: CalendarWidgetView()
@@ -109,6 +111,7 @@ struct NotchCarouselView: View {
 
     private func pageLabel(_ page: NotchPage) -> String {
         switch page {
+        case .summary: return "Now and Next"
         case .calendar, .calendarEmpty: return "Calendar"
         case .note, .notesEmpty: return "Notes"
         }
@@ -135,6 +138,55 @@ struct NotchCarouselView: View {
             withAnimation(.easeInOut(duration: 0.4)) { selected = page }
         }
         resetTimer(manual: manual)
+    }
+}
+
+private struct NowAndNextView: View {
+    let showCalendar: Bool
+    let showNotes: Bool
+    @ObservedObject private var calendar = GlobalModels.shared.calendarModel
+    @ObservedObject private var notes = GlobalModels.shared.notesModel
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let now = context.date
+            let event = calendar.upcomingEvents.first { !$0.isAllDay && $0.end > now }
+            let today = notes.dateKey(for: now)
+            let nextNote = notes.notes.keys.filter { $0 >= today }.sorted()
+                .lazy.flatMap { notes.notes[$0] ?? [] }
+                .first { notes.isVisible($0) && !$0.completed }
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Now and Next").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.6))
+                if showCalendar, let event {
+                    Text(event.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(event.start <= now ? "In progress" : "Starts \(event.start.formatted(.relative(presentation: .named)))")
+                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+                    if let url = event.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                       event.start.timeIntervalSince(now) <= 600, event.end > now {
+                        Button("Join") { NSWorkspace.shared.open(url) }.buttonStyle(.plain)
+                    }
+                } else if showCalendar {
+                    if calendar.serviceUnavailable {
+                        Text("Calendar unavailable").font(.system(size: 11))
+                    } else if calendar.authorization == nil {
+                        Text("Loading calendar…").font(.system(size: 11))
+                    } else if calendar.authorization != .fullAccess {
+                        Button(calendar.authorization == .notDetermined ? "Connect Calendar" : "Calendar Access") {
+                            calendar.activate()
+                        }.buttonStyle(.plain)
+                    } else {
+                        Text("No upcoming events").font(.system(size: 11))
+                    }
+                }
+                if showNotes, let nextNote {
+                    Text("Next: \(nextNote.title)").font(.system(size: 11)).lineLimit(1)
+                } else if showNotes {
+                    Text("No upcoming tasks").font(.system(size: 11))
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
