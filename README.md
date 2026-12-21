@@ -24,7 +24,7 @@
 
 ### Application menus
 
-Click the **Current App** widget to open a native dropdown of the active application's menus, with cascading File, Edit, View, and other submenus. The expanded notch provides a horizontal menu strip. Click a notch heading to open its menu, or move the pointer to another heading during tracking to switch menus. Scroll horizontally when the notch strip does not fit the available space. Use **Search Menus** in the Help menu to find commands.
+Click the **Current App** widget to open a native dropdown of the active application's menus, with cascading File, Edit, View, and other submenus. The expanded notch provides a horizontal menu strip beginning with the active application's own menu. Click a notch heading to open its menu, or move the pointer to another heading during tracking to switch menus. Scroll horizontally when the notch strip does not fit the available space. Use **Search Menus** in the Help menu to find commands.
 
 To read and run application menu commands, grant access to OLoveBar in **System Settings → Privacy & Security**. The setting is named:
 
@@ -43,7 +43,7 @@ Use the macOS Wi-Fi, Bluetooth, or Sound settings for Instant Hotspot, additiona
 
 ## Installation
 
-Requires macOS 26.0 or later. [AeroSpace](https://github.com/nikitabobko/AeroSpace) 0.21+ is optional.
+Requires an Apple silicon Mac running macOS 26.0 or later. [AeroSpace](https://github.com/nikitabobko/AeroSpace) 0.21+ is optional.
 
 OLoveBar's mandatory compatibility policy covers every macOS release from
 26.0 onward. Changes must preserve the minimum deployment target and support
