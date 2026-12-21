@@ -1,6 +1,32 @@
 import Foundation
 
 extension NotesModel {
+    /// Restore the saved connection without blocking application startup on Keychain authentication.
+    @discardableResult
+    func restoreNotionConfiguration(
+        dataSourceID: String,
+        loadCredentials: @escaping @Sendable () throws -> String? = { try NotionCredentials.load() },
+        isCurrent: @escaping @MainActor () -> Bool
+    ) -> Task<Void, Never> {
+        let generation = notionGeneration
+        if notesWritable { notionStatus = "Loading Notion credentials…" }
+        return Task { @MainActor [weak self] in
+            let token = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(returning: try? loadCredentials())
+                }
+            }
+            guard let self, !Task.isCancelled, self.notionGeneration == generation else { return }
+            guard isCurrent() else {
+                if self.notesWritable { self.notionStatus = "Not connected" }
+                return
+            }
+            let storageStatus = self.notesWritable ? nil : self.notionStatus
+            self.configureNotion(token: token, dataSourceID: dataSourceID)
+            if let storageStatus { self.notionStatus = storageStatus }
+        }
+    }
+
     func configureNotion(token: String?, dataSourceID: String?) {
         notionGeneration += 1
         notionTask?.cancel()

@@ -13,7 +13,10 @@ class GlobalModels {
         let model = NotesModel()
         let config = Config.shared
         if config.notionEnabled {
-            model.configureNotion(token: try? NotionCredentials.load(), dataSourceID: config.notionDataSourceID)
+            let source = config.notionDataSourceID
+            model.restoreNotionConfiguration(dataSourceID: source) {
+                config.notionEnabled && config.notionDataSourceID == source
+            }
         }
         NotionCommentsWindowController.shared.startBackgroundSync(notesModel: model)
         return model

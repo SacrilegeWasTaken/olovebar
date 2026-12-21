@@ -39,15 +39,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         _ = GlobalModels.shared.playerModel // Trigger initialization
         setupSignalHandlers()
         requestAccessibilityIfNeeded()
+        let sharedConfig = Config.shared
+        notificationPlacementController = NotificationPlacementController(config: sharedConfig)
         setupWindows()
         subscribeNotifications()
 
-        if config?.notionEnabled == true {
+        if sharedConfig.notionEnabled {
             _ = GlobalModels.shared.notesModel
-        }
-
-        if let config = config {
-            notificationPlacementController = NotificationPlacementController(config: config)
         }
     }
 
