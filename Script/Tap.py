@@ -18,6 +18,7 @@ Usage:
 Environment:
 - VERSION          (required) — release version.
 - TAP_DIR          (required) — tap repository root containing Casks/.
+- RELEASE_TAG      (optional) — published tag, defaults to VERSION.
 - CODEBERG_OWNER   (optional) — Codeberg owner (default: sacrilegewastaken).
 - CODEBERG_REPO    (optional) — Codeberg repository (default: olovebar).
 """
@@ -56,6 +57,7 @@ def write_casks(
     sha256: str,
     owner: str = "sacrilegewastaken",
     repo: str = "olovebar",
+    release_tag: str | None = None,
 ) -> None:
     casks_dir = tap_dir / "Casks"
     casks_dir.mkdir(parents=True, exist_ok=True)
@@ -64,7 +66,7 @@ def write_casks(
   version "{version}"
   sha256 "{sha256}"
 
-  url "https://codeberg.org/{owner}/{repo}/releases/download/{version}/OLoveBar.dmg"
+  url "https://codeberg.org/{owner}/{repo}/releases/download/{release_tag}/OLoveBar.dmg"
   name "OLoveBar"
   desc "Menu bar utility"
   homepage "https://codeberg.org/{owner}/{repo}"
@@ -95,7 +97,7 @@ end
     for token in (f"olovebar@{version}", "olovebar"):
         path = casks_dir / f"{token}.rb"
         path.write_text(template.format(token=token, version=version, sha256=sha256,
-                                        owner=owner, repo=repo), encoding="utf-8")
+                                        owner=owner, repo=repo, release_tag=release_tag or version), encoding="utf-8")
         print(f"✅ Wrote {path}")
 
 
@@ -154,7 +156,8 @@ def main() -> None:
     print(f"DMG: {dmg_path}")
     print(f"sha256: {sha_hex}")
 
-    write_casks(tap_dir, version, sha_hex, owner=owner, repo=repo)
+    write_casks(tap_dir, version, sha_hex, owner=owner, repo=repo,
+                release_tag=os.getenv("RELEASE_TAG"))
     sl_commit_and_push(tap_dir, version)
 
 

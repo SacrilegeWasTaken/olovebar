@@ -6,12 +6,12 @@
   outputs = { self, nixpkgs }: let
     system = "aarch64-darwin";
     pkgs   = import nixpkgs { inherit system; };
-    mkOlovebar = { version, sha256, useUndmg ? false }: (if useUndmg then pkgs.stdenvNoCC else pkgs.stdenv).mkDerivation ({
+    mkOlovebar = { version, sha256, releaseTag ? version, useUndmg ? false }: (if useUndmg then pkgs.stdenvNoCC else pkgs.stdenv).mkDerivation ({
       pname   = "olovebar";
       inherit version;
 
       src = pkgs.fetchurl {
-        url    = "https://codeberg.org/sacrilegewastaken/olovebar/releases/download/${version}/OLoveBar.dmg";
+        url    = "https://codeberg.org/sacrilegewastaken/olovebar/releases/download/${releaseTag}/OLoveBar.dmg";
         inherit sha256;
       };
 
@@ -40,6 +40,7 @@
     packages.${system} = {
       olovebar = mkOlovebar {
         version = latestVersion;
+        releaseTag = "1.1.0";
         sha256  = latestHash;
         useUndmg = true;
       };
