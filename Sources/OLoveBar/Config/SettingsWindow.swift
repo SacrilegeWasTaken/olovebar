@@ -160,6 +160,7 @@ private struct SettingsView: View {
     @State private var retryNotionCreate: PendingNotionCreate?
     @State private var confirmNotionCreateRetry = false
     @State private var draggedWidget: String?
+    @State private var notificationPermissionGranted: Bool?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -813,9 +814,40 @@ private struct SettingsView: View {
     private var notificationSettings: some View {
         Section("System Banners") {
             Toggle("Control System Notifications", isOn: $config.notificationsEnabled)
+            if config.notificationsEnabled, notificationPermissionGranted == false {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Allow OLoveBar to control Notification Center in System Settings → Privacy & Security → \(MenuAccessPermission.current.rawValue).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open System Settings…") {
+                        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            }
             SettingsStepper("Horizontal Offset", value: $config.notificationsOffsetX, range: -5000...5000)
             SettingsStepper("Vertical Offset", value: $config.notificationsOffsetY, range: -5000...5000)
         }
+        .onChange(of: config.notificationsEnabled, initial: true) { _, _ in
+            refreshNotificationPermission()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshNotificationPermission()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let window = notification.object as? NSWindow,
+                  let hosting = window.contentViewController as? NSHostingController<SettingsView>,
+                  hosting.rootView.pane == .notifications else { return }
+            refreshNotificationPermission()
+        }
+    }
+
+    private func refreshNotificationPermission() {
+        notificationPermissionGranted = config.notificationsEnabled
+            ? MenuAccessPermission.isTrusted(targetBundleID: "com.apple.notificationcenterui")
+            : nil
     }
 }
 
