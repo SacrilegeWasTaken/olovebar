@@ -20,7 +20,6 @@ struct MenuWidthPreferenceKey: PreferenceKey {
 fileprivate class MenuStateManager: ObservableObject {
 
     static              var shared:         MenuStateManager = MenuStateManager()
-    @ObservedObject     var notchState:     NotchWindowState = .shared
     @Published          var hoveredPath:    [String] = []
     private             var menuCloseTask:  Task<Void, Never>?
 
@@ -62,6 +61,7 @@ fileprivate class MenuStateManager: ObservableObject {
 
 struct MenuWidgetView: View {
     let config: Config
+    @ObservedObject var notchState: NotchWindowState
 
     @ObservedObject var activeAppModel = GlobalModels.shared.activeAppModel
 
@@ -70,7 +70,8 @@ struct MenuWidgetView: View {
             ForEach(activeAppModel.menuItems) { item in
                 MenuButtonView(
                     item: item,
-                    config: config
+                    config: config,
+                    notchState: notchState
                 )
             }
         }
@@ -90,6 +91,7 @@ struct MenuWidgetView: View {
 fileprivate struct MenuButtonView: View {
     let item: MenuItemData
     let config: Config
+    @ObservedObject var notchState: NotchWindowState
 
 
     @ObservedObject var activeAppModel = GlobalModels.shared.activeAppModel
@@ -97,7 +99,7 @@ fileprivate struct MenuButtonView: View {
     
 
     private var isHighlighted: Bool {
-        menuState.isFirst(item.id) && menuState.notchState.isFullyExpanded
+        menuState.isFirst(item.id) && notchState.isFullyExpanded
     }
     @State private var widgetMiddle: CGFloat = .zero
 
@@ -122,7 +124,7 @@ fileprivate struct MenuButtonView: View {
         .buttonStyle(.plain)
         .animation(.easeInOut(duration: 0.1), value: isHighlighted)
         .onHover { hovering in
-            guard menuState.notchState.isFullyExpanded else { return }
+            guard notchState.isFullyExpanded else { return }
             if hovering {
                 menuState.cancelMenuCloseTask()
                 if menuState.hoveredPath.first != item.id {
@@ -162,7 +164,7 @@ fileprivate struct MenuButtonView: View {
             activeAppModel.performAction(for: subitem)
         }
         
-        if let window = NSApp.windows.first(where: { $0 is NotchWindow }) as? NotchWindow,
+        if let window = NSApp.windows.first(where: { $0 is NotchWindow && $0.frame.contains(NSEvent.mouseLocation) }) as? NotchWindow,
         let contentView = window.contentView {
             let menuWidth = menu.size.width
             let y: CGFloat = -10

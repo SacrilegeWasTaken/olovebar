@@ -16,6 +16,7 @@ struct Note: Identifiable, Equatable {
     var notionConflict: Bool = false
     var notionCreatePending: Bool = false
     var notionLocalOnly: Bool = false
+    var localSourceID: String? = nil
     var notionPossibleDuplicate: Bool = false
     
     init(id: UUID = UUID(), title: String, body: String = "", completed: Bool = false) {
@@ -35,6 +36,7 @@ final class NotesModel: ObservableObject {
     let path: String
     var notionToken: String?
     var notionSourceID: String?
+    @Published var displayedSourceID: String?
     @Published var notionStatus = "Not connected"
     var notionTask: Task<Void, Never>?
     var notionTimer: Timer?
@@ -52,11 +54,14 @@ final class NotesModel: ObservableObject {
     var deletedNotes: [String: Note] = [:]
 
     private let dateFormatter: DateFormatter
+    private let localSourceOverride: String?
+    var localSourceID: String { localSourceOverride ?? Config.shared.notionLocalSourceID }
     private let saveQueue = DispatchQueue(label: "OLoveBar.NotesModel.save", qos: .utility)
     
-    init(storageURL: URL? = nil) {
+    init(storageURL: URL? = nil, localSourceID: String? = nil) {
         self.path = (storageURL ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/olovebar/notes.toml")).path
+        self.localSourceOverride = localSourceID
         
         self.dateFormatter = DateFormatter()
         self.dateFormatter.dateFormat = "yyyy-MM-dd"
@@ -95,6 +100,7 @@ final class NotesModel: ObservableObject {
                                 note.notionConflict = noteTable["notion_conflict"]?.bool ?? false
                                 note.notionCreatePending = noteTable["notion_create_pending"]?.bool ?? false
                                 note.notionLocalOnly = noteTable["notion_local_only"]?.bool ?? false
+                                note.localSourceID = noteTable["local_source_id"]?.string
                                 note.notionPossibleDuplicate = noteTable["notion_possible_duplicate"]?.bool ?? false
                                 dateNotes.append(note)
                             }
@@ -168,11 +174,24 @@ final class NotesModel: ObservableObject {
     }
 
     func notesForSelectedDate() -> [Note] {
-        notes[dateString] ?? []
+        (notes[dateString] ?? []).filter(isVisible)
     }
 
     func notes(for date: Date) -> [Note] {
-        notes[dateFormatter.string(from: date)] ?? []
+        (notes[dateFormatter.string(from: date)] ?? []).filter(isVisible)
+    }
+
+    func isVisible(_ note: Note) -> Bool {
+        guard let source = displayedSourceID else { return true }
+        if let noteSource = note.notionSourceID {
+            return Self.sameSource(source, noteSource)
+        }
+        return Self.sameSource(source, note.localSourceID ?? localSourceID)
+    }
+
+    static func sameSource(_ first: String, _ second: String) -> Bool {
+        first.replacingOccurrences(of: "-", with: "").lowercased() ==
+            second.replacingOccurrences(of: "-", with: "").lowercased()
     }
 
     func dateKey(for date: Date) -> String {
@@ -181,7 +200,8 @@ final class NotesModel: ObservableObject {
     
     func notesStatus(for date: Date) -> (hasNotes: Bool, allCompleted: Bool) {
         let key = dateFormatter.string(from: date)
-        guard let dayNotes = notes[key], !dayNotes.isEmpty else {
+        let dayNotes = (notes[key] ?? []).filter(isVisible)
+        guard !dayNotes.isEmpty else {
             return (false, false)
         }
         let allCompleted = dayNotes.allSatisfy { $0.completed }
@@ -314,6 +334,7 @@ final class NotesModel: ObservableObject {
                         "notion_possible_duplicate": note.notionPossibleDuplicate
                     ]
                     if let value = note.notionPageID { table["notion_page_id"] = value }
+                    if let value = note.localSourceID { table["local_source_id"] = value }
                     if let value = note.notionSourceID { table["notion_source_id"] = value }
                     if let value = note.notionEditedTime { table["notion_edited_time"] = value }
                     if let value = note.notionRemoteDate { table["notion_remote_date"] = value }

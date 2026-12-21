@@ -28,6 +28,11 @@ public final class Config: ObservableObject {
     // MARK: - Widget Configuration
     @Published public var appleLogoWidth: CGFloat = 45
     @Published public var aerospaceWidth: CGFloat = 4
+    @Published public var aerospaceHighlightColor: String = "purple"
+    @Published public var aerospaceHighlightEndColor: String = "blue"
+    @Published public var aerospaceGradientOpacity1: Double = 0.1
+    @Published public var aerospaceGradientOpacity2: Double = 0.3
+    @Published public var aerospaceGradientOpacity3: Double = 0.3
     @Published public var activeAppWidth: CGFloat = 70
     @Published public var dateTimeWidth: CGFloat = 190
     @Published public var widgetHeight: CGFloat = 33
@@ -37,10 +42,13 @@ public final class Config: ObservableObject {
     @Published public var languageWidth: CGFloat = 48
     @Published public var volumeWidth: CGFloat = 48
     @Published public var notesWidth: CGFloat = 48
+    @Published public var systemMetricsWidth: CGFloat = 42
     @Published public var rightSpacing: CGFloat = 16
     @Published public var widgetGlassVariant: Int = 11
     @Published public var leftSpacing: CGFloat = 8
     @Published public var showBatteryPercentage: Bool = true
+    /// Whether the Volume widget displays the current volume as a percentage.
+    @Published public var showVolumePercentage: Bool = false
     @Published public var showWiFiName: Bool = true
 
     @Published public var showAppleLogoWidget: Bool = true
@@ -56,16 +64,28 @@ public final class Config: ObservableObject {
     @Published public var showLanguageWidget: Bool = true
     @Published public var showVolumeWidget: Bool = true
     @Published public var showDateTimeWidget: Bool = true
+    @Published public var showSystemMetricsWidget: Bool = true
     @Published var leftWidgetOrder = ["apple", "aerospace", "active_app"]
-    @Published var rightWidgetOrder = ["notes", "wifi", "battery", "language", "volume", "date_time"]
+    @Published var rightWidgetOrder = ["notes", "system_metrics", "wifi", "battery", "language", "volume", "date_time"]
 
     @Published public var notionEnabled: Bool = false
     @Published public var notionDataSourceID: String = ""
+    @Published var notionSources: [String: String] = [:]
+    @Published var notionLocalSourceID: String = ""
+
+    @discardableResult
+    @MainActor
+    func removeNotionSource(_ id: String) -> Bool {
+        guard notionSources.removeValue(forKey: id) != nil else { return false }
+        let wasActive = NotesModel.sameSource(id, notionDataSourceID)
+        if wasActive { notionDataSourceID = notionSources.keys.sorted().first ?? "" }
+        return wasActive
+    }
 
     // MARK: - Init
-    init() {
+    init(configURL: URL? = nil) {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let configPath = home.appendingPathComponent(".config/olovebar/olovebar.toml").path
+        let configPath = (configURL ?? home.appendingPathComponent(".config/olovebar/olovebar.toml")).path
         self.path = configPath
         loadSync()
     }
@@ -105,6 +125,8 @@ public final class Config: ObservableObject {
         load_window()
         load_widget()
         if let widget = section("widget") {
+            aerospaceHighlightColor = widget["aerospace_highlight_color"]?.string ?? "purple"
+            aerospaceHighlightEndColor = widget["aerospace_highlight_end_color"]?.string ?? "blue"
             let defaults = leftWidgetOrder + rightWidgetOrder
             var used = Set<String>()
             func parse(_ value: String?) -> [String] {
@@ -121,6 +143,14 @@ public final class Config: ObservableObject {
         if let integration = section("notion") {
             notionEnabled = integration["enabled"]?.bool ?? false
             notionDataSourceID = integration["data_source_id"]?.string ?? ""
+            if let json = integration["sources"]?.string, let data = json.data(using: .utf8),
+               let sources = try? JSONDecoder().decode([String: String].self, from: data) {
+                notionSources = sources
+            }
+            notionLocalSourceID = integration["local_source_id"]?.string ?? notionDataSourceID
+            if !notionDataSourceID.isEmpty && notionSources[notionDataSourceID] == nil {
+                notionSources[notionDataSourceID] = "Default"
+            }
         }
     }
 
@@ -189,6 +219,9 @@ public final class Config: ObservableObject {
             doubles: [
                 ("apple_button_width", { self.appleLogoWidth = CGFloat($0) }),
                 ("aerospace_width", { self.aerospaceWidth = CGFloat($0) }),
+                ("aerospace_gradient_opacity_1", { self.aerospaceGradientOpacity1 = min(1, max(0, $0)) }),
+                ("aerospace_gradient_opacity_2", { self.aerospaceGradientOpacity2 = min(1, max(0, $0)) }),
+                ("aerospace_gradient_opacity_3", { self.aerospaceGradientOpacity3 = min(1, max(0, $0)) }),
                 ("active_app_width", { self.activeAppWidth = CGFloat($0) }),
                 ("time_button_width", { self.dateTimeWidth = CGFloat($0) }),
                 ("widget_height", { self.widgetHeight = CGFloat($0) }),
@@ -198,6 +231,7 @@ public final class Config: ObservableObject {
                 ("language_width", { self.languageWidth = CGFloat($0) }),
                 ("volume_width", { self.volumeWidth = CGFloat($0) }),
                 ("notes_width", { self.notesWidth = CGFloat($0) }),
+                ("system_metrics_width", { self.systemMetricsWidth = CGFloat($0) }),
                 ("right_spacing", { self.rightSpacing = CGFloat($0) }),
                 ("left_spacing", { self.leftSpacing = CGFloat($0) })
             ],
@@ -206,6 +240,7 @@ public final class Config: ObservableObject {
             ],
             bools: [
                 ("show_battery_percentage", { self.showBatteryPercentage = $0 }),
+                ("show_volume_percentage", { self.showVolumePercentage = $0 }),
                 ("show_wifi_name", { self.showWiFiName = $0 }),
                 ("show_apple_logo_widget", { self.showAppleLogoWidget = $0 }),
                 ("show_aerospace_widget", { self.showAerospaceWidget = $0 }),
@@ -219,7 +254,8 @@ public final class Config: ObservableObject {
                 ("show_battery_widget", { self.showBatteryWidget = $0 }),
                 ("show_language_widget", { self.showLanguageWidget = $0 }),
                 ("show_volume_widget", { self.showVolumeWidget = $0 }),
-                ("show_date_time_widget", { self.showDateTimeWidget = $0 })
+                ("show_date_time_widget", { self.showDateTimeWidget = $0 }),
+                ("show_system_metrics_widget", { self.showSystemMetricsWidget = $0 })
             ]
         )
     }
@@ -275,6 +311,11 @@ public final class Config: ObservableObject {
             hideWindowOnFullScreen: hideWindowOnFullScreen,
             appleLogoWidth: appleLogoWidth,
             aerospaceWidth: aerospaceWidth,
+            aerospaceHighlightColor: aerospaceHighlightColor,
+            aerospaceHighlightEndColor: aerospaceHighlightEndColor,
+            aerospaceGradientOpacity1: aerospaceGradientOpacity1,
+            aerospaceGradientOpacity2: aerospaceGradientOpacity2,
+            aerospaceGradientOpacity3: aerospaceGradientOpacity3,
             activeAppWidth: activeAppWidth,
             dateTimeWidth: dateTimeWidth,
             widgetHeight: widgetHeight,
@@ -284,10 +325,12 @@ public final class Config: ObservableObject {
             languageWidth: languageWidth,
             volumeWidth: volumeWidth,
             notesWidth: notesWidth,
+            systemMetricsWidth: systemMetricsWidth,
             rightSpacing: rightSpacing,
             leftSpacing: leftSpacing,
             widgetGlassVariant: widgetGlassVariant,
             showBatteryPercentage: showBatteryPercentage,
+            showVolumePercentage: showVolumePercentage,
             showWiFiName: showWiFiName,
             showAppleLogoWidget: showAppleLogoWidget,
             showAerospaceWidget: showAerospaceWidget,
@@ -302,11 +345,14 @@ public final class Config: ObservableObject {
             showLanguageWidget: showLanguageWidget,
             showVolumeWidget: showVolumeWidget,
             showDateTimeWidget: showDateTimeWidget,
+            showSystemMetricsWidget: showSystemMetricsWidget,
             leftWidgetOrder: leftWidgetOrder.joined(separator: ","),
             rightWidgetOrder: rightWidgetOrder.joined(separator: ","),
 
             notionEnabled: notionEnabled,
             notionDataSourceID: notionDataSourceID,
+            notionSources: notionSources,
+            notionLocalSourceID: notionLocalSourceID,
             notificationsEnabled: notificationsEnabled,
             notificationsOffsetX: notificationsOffsetX,
             notificationsOffsetY: notificationsOffsetY
@@ -331,6 +377,11 @@ public final class Config: ObservableObject {
             let widget: TOMLTable = [
                 "apple_button_width": Double(snapshot.appleLogoWidth),
                 "aerospace_width": Double(snapshot.aerospaceWidth),
+                "aerospace_highlight_color": snapshot.aerospaceHighlightColor,
+                "aerospace_highlight_end_color": snapshot.aerospaceHighlightEndColor,
+                "aerospace_gradient_opacity_1": snapshot.aerospaceGradientOpacity1,
+                "aerospace_gradient_opacity_2": snapshot.aerospaceGradientOpacity2,
+                "aerospace_gradient_opacity_3": snapshot.aerospaceGradientOpacity3,
                 "active_app_width": Double(snapshot.activeAppWidth),
                 "time_button_width": Double(snapshot.dateTimeWidth),
                 "widget_height": Double(snapshot.widgetHeight),
@@ -340,10 +391,12 @@ public final class Config: ObservableObject {
                 "language_width": Double(snapshot.languageWidth),
                 "volume_width": Double(snapshot.volumeWidth),
                 "notes_width": Double(snapshot.notesWidth),
+                "system_metrics_width": Double(snapshot.systemMetricsWidth),
                 "right_spacing": Double(snapshot.rightSpacing),
                 "left_spacing": Double(snapshot.leftSpacing),
                 "glass_variant": snapshot.widgetGlassVariant,
                 "show_battery_percentage": snapshot.showBatteryPercentage,
+                "show_volume_percentage": snapshot.showVolumePercentage,
                 "show_wifi_name": snapshot.showWiFiName,
                 "show_apple_logo_widget": snapshot.showAppleLogoWidget,
                 "show_aerospace_widget": snapshot.showAerospaceWidget,
@@ -358,6 +411,7 @@ public final class Config: ObservableObject {
                 "show_language_widget": snapshot.showLanguageWidget,
                 "show_volume_widget": snapshot.showVolumeWidget,
                 "show_date_time_widget": snapshot.showDateTimeWidget,
+                "show_system_metrics_widget": snapshot.showSystemMetricsWidget,
                 "left_order": snapshot.leftWidgetOrder,
                 "right_order": snapshot.rightWidgetOrder
             ]
@@ -365,7 +419,9 @@ public final class Config: ObservableObject {
 
             let notion: TOMLTable = [
                 "enabled": snapshot.notionEnabled,
-                "data_source_id": snapshot.notionDataSourceID
+                "data_source_id": snapshot.notionDataSourceID,
+                "sources": (try? JSONEncoder().encode(snapshot.notionSources)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}",
+                "local_source_id": snapshot.notionLocalSourceID
             ]
             root["notion"] = notion
 

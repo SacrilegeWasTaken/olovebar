@@ -55,7 +55,7 @@ struct NotchContentView: View {
                 VStack(spacing: 0) {
                     // Reserved space under the physical notch (camera housing).
                     Color.clear
-                        .frame(maxWidth: .infinity, maxHeight: Globals.notchHeight)
+                        .frame(maxWidth: .infinity, maxHeight: state.notchHeight)
                     HStack {
                         if config.showNotchControlsWidget {
                             NotchControlCenterView(isNotchExpanded: state.isExpanded)
@@ -64,7 +64,7 @@ struct NotchContentView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: Globals.notchWidth)
+                .frame(maxWidth: .infinity, maxHeight: max(state.notchWidth, 120))
 
                 HStack {
                     if config.showCalendarWidget || config.showNotesWidget {
@@ -78,7 +78,7 @@ struct NotchContentView: View {
 
             HStack(spacing: 0) {
                 if config.showNotchMenuWidget {
-                    MenuWidgetView(config: config)
+                    MenuWidgetView(config: config, notchState: state)
                         .fixedSize(horizontal: true, vertical: false)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }

@@ -21,8 +21,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         app.run()
     }
 
-    var mainWindow: OLoveBarWindow?
-    var notchWindow: NotchWindow?
+    private var displayWindows: [String: (bar: OLoveBarWindow, notch: NotchWindow)] = [:]
+    private let displayConfigs: DisplayConfigStore = {
+        let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/olovebar")
+        return DisplayConfigStore(directory: base.appendingPathComponent("displays", isDirectory: true),
+                                  original: base.appendingPathComponent("olovebar.toml"))
+    }()
+    private var primaryDisplayID: String?
+    private var barsHidden = false
+    private var fullscreenDisplayID: String?
+    private var fullscreenCheckGeneration = 0
     var config: Config?
     var notificationPlacementController: NotificationPlacementController?
 
@@ -57,49 +65,80 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
 
+    private func displayID(_ screen: NSScreen) -> String? {
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+        let displayID = CGDirectDisplayID(number.uint32Value)
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    private func configuration(for id: String) -> Config {
+        if id == primaryDisplayID { return Config.shared }
+        return displayConfigs.config(for: id)
+    }
+
     @MainActor
     private func setupWindows() {
-        let config = Config.shared
-        self.config = config
-        
-        let barHeight: CGFloat = config.barHeight
-        let barHorizontalCut: CGFloat = config.barHorizontalCut
-        let barVerticalCut: CGFloat = config.barVerticalCut
+        config = Config.shared
+        if primaryDisplayID == nil {
+            let saved = UserDefaults.standard.string(forKey: "primaryDisplayID")
+            let initial = NSScreen.screens.first.flatMap(displayID)
+            primaryDisplayID = saved ?? initial
+            if saved == nil, let initial { UserDefaults.standard.set(initial, forKey: "primaryDisplayID") }
+        }
+        rebuildDisplayWindows()
+        NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged(_:)),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    @objc private func displaysChanged(_ notification: Notification) {
+        rebuildDisplayWindows()
+    }
+
+    private func rebuildDisplayWindows() {
+        if primaryDisplayID == nil, let first = NSScreen.screens.first.flatMap(displayID) {
+            primaryDisplayID = first
+            UserDefaults.standard.set(first, forKey: "primaryDisplayID")
+        }
+        for windows in displayWindows.values {
+            windows.bar.orderOut(nil)
+            windows.notch.orderOut(nil)
+            windows.bar.close()
+            windows.notch.close()
+        }
+        displayWindows.removeAll()
         let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
-        guard let mainScreen = NSScreen.main else { return }
-        let screenFrame = mainScreen.frame
-        let frame = NSRect(
-            x: barHorizontalCut,
-            y: screenFrame.height - barHeight - barVerticalCut,
-            width: screenFrame.width - barHorizontalCut * 2,
-            height: barHeight - barVerticalCut
-        )
-
-        mainWindow = OLoveBar.setupWindow(frame: frame, config: config, level: level) {
-            BarContentView(config: config)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        for screen in NSScreen.screens {
+            guard let id = displayID(screen), displayWindows[id] == nil else { continue }
+            let config = configuration(for: id)
+            let screenFrame = screen.frame
+            let left = screen.auxiliaryTopLeftArea
+            let right = screen.auxiliaryTopRightArea
+            let geometry = DisplayGeometry(
+                screen: screenFrame, barHeight: config.barHeight,
+                horizontalCut: config.barHorizontalCut, verticalCut: config.barVerticalCut,
+                physicalNotchWidth: left.flatMap { l in right.map { screenFrame.width - l.width - $0.width } },
+                physicalNotchHeight: left?.height
+            )
+            let bar = OLoveBar.setupWindow(frame: geometry.bar, config: config, level: level) {
+                BarContentView(config: config).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            let notchFrame = geometry.notch
+            let notch = OLoveBar.setupNotchWindow(frame: notchFrame, config: config, level: level + 4,
+                                                    screenFrame: screenFrame, notchWidth: geometry.notchWidth,
+                                                    notchHeight: geometry.notchHeight, .black) { state in
+                NotchContentView(config: config, state: state)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            let expanded = NSRect(x: notchFrame.minX - 250, y: notchFrame.minY - 100,
+                                  width: notchFrame.width + 500, height: notchFrame.height + 100)
+            notch.setupHoverTracking(collapsedFrame: notchFrame, expandedFrame: expanded)
+            displayWindows[id] = (bar, notch)
+            if barsHidden && (fullscreenDisplayID == nil || fullscreenDisplayID == id) && config.hideWindowOnFullScreen {
+                bar.orderOut(nil)
+                notch.orderOut(nil)
+            }
         }
-
-        let notchFrame = NSRect(
-            x: Globals.screenWidth / 2 - Globals.notchWidth / 2 + 5,
-            y: screenFrame.height - Globals.notchHeight + 5, 
-            width: Globals.notchWidth - 10, 
-            height: Globals.notchHeight - 5
-        )
-
-        notchWindow = OLoveBar.setupNotchWindow(frame: notchFrame, config: config, level: level + 4, .black) { state in
-            NotchContentView(config: config, state: state)
-                .frame(width: .infinity, height: .infinity)
-        }
-        
-        let expandedNotchFrame = NSRect(
-            x: notchFrame.minX - 250,
-            y: notchFrame.minY - 100,
-            width: notchFrame.width + 500,
-            height: notchFrame.height + 100
-        )
-        
-        notchWindow?.setupHoverTracking(collapsedFrame: notchFrame, expandedFrame: expandedNotchFrame)
     }
 
     private func subscribeNotifications() {
@@ -112,50 +151,73 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     @objc private func updateState(_ notification: Notification) {
-        guard let config, config.hideWindowOnFullScreen else { return }
+        guard displayWindows.keys.contains(where: { configuration(for: $0).hideWindowOnFullScreen }) else {
+            fullscreenCheckGeneration += 1
+            applyBarVisibility(hidden: false, position: nil)
+            return
+        }
 
         // Space-change notifications carry no app info: fall back to the frontmost app.
         let app = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
             ?? NSWorkspace.shared.frontmostApplication
         guard let pid = app?.processIdentifier else { return }
+        fullscreenCheckGeneration += 1
+        let generation = fullscreenCheckGeneration
 
         // The AX fullscreen check is synchronous IPC to the target app and can
         // block on an unresponsive process: keep it off the main thread.
         Task.detached { [weak self] in
-            let fullscreen = Self.isAppFullscreen(pid: pid)
+            let fullscreen = Self.fullscreenState(pid: pid)
             Task { @MainActor in
-                self?.applyBarVisibility(hidden: fullscreen)
+                guard let self, self.fullscreenCheckGeneration == generation else { return }
+                self.applyBarVisibility(hidden: fullscreen.hidden, position: fullscreen.position)
             }
         }
     }
 
     @MainActor
-    private func applyBarVisibility(hidden: Bool) {
-        guard let mainWindow, let notchWindow else { return }
-        if hidden {
-            mainWindow.orderOut(nil)
-            notchWindow.orderOut(nil)
-        } else {
-            mainWindow.orderFront(nil)
-            notchWindow.orderFront(nil)
+    private func applyBarVisibility(hidden: Bool, position: CGPoint?) {
+        barsHidden = hidden
+        fullscreenDisplayID = position.flatMap { point in
+            NSScreen.screens.first { screen in
+                guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+                return CGDisplayBounds(CGDirectDisplayID(number.uint32Value)).contains(point)
+            }.flatMap(displayID)
+        }
+        for (id, windows) in displayWindows {
+            let shouldHide = hidden && (fullscreenDisplayID == nil || fullscreenDisplayID == id) && configuration(for: id).hideWindowOnFullScreen
+            if shouldHide {
+                windows.bar.orderOut(nil)
+                windows.notch.orderOut(nil)
+            } else {
+                windows.bar.orderFront(nil)
+                windows.notch.orderFront(nil)
+            }
         }
     }
 
-    private nonisolated static func isAppFullscreen(pid: pid_t) -> Bool {
+    private nonisolated static func fullscreenState(pid: pid_t) -> (hidden: Bool, position: CGPoint?) {
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.5)
         var frontWindow: AnyObject?
-        let result = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &frontWindow)
-        guard result == .success, let window = frontWindow else { return false }
-        // AXUIElement is a CF type; bridge always succeeds when non-nil.
-        let axWindow = window as! AXUIElement
-
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &frontWindow) == .success,
+              let frontWindow else { return (false, nil) }
+        let window = frontWindow as! AXUIElement
         var fullscreenValue: AnyObject?
-        let fullscreenResult = AXUIElementCopyAttributeValue(axWindow, "AXFullScreen" as CFString, &fullscreenValue)
-        if fullscreenResult == .success, let fullscreen = fullscreenValue as? Bool {
-            return fullscreen
-        }
-        return false
+        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullscreenValue) == .success,
+              fullscreenValue as? Bool == true else { return (false, nil) }
+        var positionValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &positionValue) == .success,
+              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeValue) == .success,
+              let positionValue, let sizeValue,
+              CFGetTypeID(positionValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID()
+        else { return (true, nil) }
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else { return (true, nil) }
+        return (true, CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2))
     }
 
     @MainActor

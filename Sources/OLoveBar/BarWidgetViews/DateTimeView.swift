@@ -50,7 +50,7 @@ struct DateTimeWidgetView: View {
     }
 
     private func showCalendarMenu() {
-        guard let window = NSApp.windows.first(where: { $0 is OLoveBarWindow }),
+        guard let window = NSApp.windows.first(where: { $0 is OLoveBarWindow && $0.frame.contains(NSEvent.mouseLocation) }),
               let contentView = window.contentView else { return }
         calendarModel.selectDay(Date())
         let menu = NativeCalendarMenu.make(model: calendarModel)

@@ -8,7 +8,8 @@ protocol WindowMarker: NSWindow {}
 
 @MainActor
 final class NotchWindowState: ObservableObject {
-    static let shared = NotchWindowState()
+    var notchWidth: CGFloat = 0
+    var notchHeight: CGFloat = 0
 
     @Published var isExpanded = false
     @Published var isAnimating = false
@@ -53,7 +54,8 @@ final class NotchWindow: NSWindow, WindowMarker {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     
-    let state = NotchWindowState.shared
+    let state = NotchWindowState()
+    var targetScreenFrame: NSRect = .zero
     private var collapsedFrame: NSRect?
     private var expandedFrame: NSRect?
     private var expandedTemplateFrame: NSRect?
@@ -70,7 +72,6 @@ final class NotchWindow: NSWindow, WindowMarker {
     ) {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
         observePreferredWidth()
-        NotificationCenter.default.addObserver(self, selector: #selector(screenParametersChanged(_:)), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
     @available(*, unavailable)
@@ -95,48 +96,6 @@ final class NotchWindow: NSWindow, WindowMarker {
         applyPreferredWidth(state.preferredContentWidth)
     }
 
-    @objc private func screenParametersChanged(_ note: Notification) {
-        Task { @MainActor in
-            await self.recomputeFramesForScreenChange()
-        }
-    }
-
-    private func recomputeFramesForScreenChange() async {
-        guard collapsedTemplateFrame != nil else { return }
-
-        // Recompute collapsed frame based on current Globals
-        let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: Globals.screenWidth, height: Globals.screenHeight)
-        let collapsedWidth = Globals.notchWidth - 10
-        let collapsedX = Globals.screenWidth / 2 - Globals.notchWidth / 2 + 5
-        let collapsedY = screenFrame.height - Globals.notchHeight + 5
-        let collapsedHeight = Globals.notchHeight - 5
-        let newCollapsed = NSRect(x: collapsedX, y: collapsedY, width: collapsedWidth, height: collapsedHeight)
-
-        // Recompute expanded template from collapsed
-        let newExpandedTemplate = NSRect(
-            x: newCollapsed.minX - 250,
-            y: newCollapsed.minY - 100,
-            width: newCollapsed.width + 500,
-            height: newCollapsed.height + 100
-        )
-
-        self.collapsedTemplateFrame = newCollapsed
-        self.expandedTemplateFrame = newExpandedTemplate
-
-        // Update collapsed/expanded actual frames and animate if size changes
-        if state.isExpanded {
-            // Re-apply preferred width which will animate expanded frame
-            applyPreferredWidth(state.preferredContentWidth)
-        } else {
-            if let currentCollapsed = self.collapsedFrame, !NSEqualRects(currentCollapsed, newCollapsed) {
-                self.collapsedFrame = newCollapsed
-                animateFrame(to: newCollapsed)
-            }
-            // Keep the published expanded size in sync with the new screen geometry.
-            applyPreferredWidth(state.preferredContentWidth)
-        }
-    }
-    
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         collapseTimer?.invalidate()
@@ -217,7 +176,7 @@ final class NotchWindow: NSWindow, WindowMarker {
         let configuredMinimum = max(state.minimumContentWidth, collapsed.width)
         let contentWidth = max(width, 0)
         let desiredWidth = max(contentWidth, configuredMinimum)
-        let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: Globals.screenWidth, height: Globals.screenHeight)
+        let screenFrame = targetScreenFrame == .zero ? (screen?.frame ?? frame) : targetScreenFrame
         let screenWidthLimit = max(screenFrame.width - 20, collapsed.width)
         let clampedWidth = min(desiredWidth, screenWidthLimit)
         let centerX = collapsed.midX
@@ -264,6 +223,7 @@ func setupWindow<Content: View>(
             defer: false
         )
         window.isOpaque = false
+        window.isReleasedWhenClosed = false
         window.backgroundColor = .clear
         window.level = level
         window.ignoresMouseEvents = false
@@ -300,6 +260,9 @@ func setupNotchWindow<Content: View>(
     frame: NSRect, 
     config: Config, 
     level: NSWindow.Level,
+    screenFrame: NSRect,
+    notchWidth: CGFloat,
+    notchHeight: CGFloat,
     _ color: CGColor = .clear, 
     @ViewBuilder view: @escaping (NotchWindowState) -> Content
     ) -> NotchWindow 
@@ -310,7 +273,11 @@ func setupNotchWindow<Content: View>(
             backing: .buffered,
             defer: false
         )
+        window.targetScreenFrame = screenFrame
+        window.state.notchWidth = notchWidth
+        window.state.notchHeight = notchHeight
         window.isOpaque = false
+        window.isReleasedWhenClosed = false
         window.backgroundColor = .clear
         window.level = level
         window.ignoresMouseEvents = false

@@ -55,6 +55,7 @@ struct BarContentView: View {
         case "aerospace": if config.showAerospaceWidget { AerospaceWidgetView(config: config) }
         case "active_app": if config.showActiveAppWidget { ActiveAppWidgetView(config: config) }
         case "notes": if config.showNotesWidget { NotesWidgetView(config: config) }
+        case "system_metrics": if config.showSystemMetricsWidget { SystemMetricsWidgetView(config: config) }
         case "wifi": if config.showWiFiWidget { WiFiWidgetView(config: config) }
         case "battery": if config.showBatteryWidget { BatteryWidgetView(config: config) }
         case "language": if config.showLanguageWidget { LanguageWidgetView(config: config) }

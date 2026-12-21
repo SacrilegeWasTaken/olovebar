@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum SettingsPane: String, CaseIterable {
     case bar = "Bar & Notch"
@@ -124,7 +125,8 @@ final class ConfigWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
               let window,
               let hosting = window.contentViewController as? NSHostingController<SettingsView>,
               hosting.rootView.pane != pane else { return }
-        hosting.rootView = SettingsView(config: config, pane: pane)
+        let paneConfig = (pane == .integrations || pane == .notifications) ? Config.shared : config
+        hosting.rootView = SettingsView(config: paneConfig, pane: pane)
         window.toolbar?.selectedItemIdentifier = sender.itemIdentifier
         let currentFrame = window.frame
         let content = NSRect(x: 0, y: 0, width: currentFrame.width, height: pane.contentHeight)
@@ -144,11 +146,20 @@ private struct SettingsView: View {
     @ObservedObject private var notesModel = GlobalModels.shared.notesModel
     @State private var notionToken = ""
     @State private var notionDatabaseID = ""
+    @State private var notionSourceInput = ""
+    @State private var notionSourceName = ""
+    @State private var notionSearch = ""
+    @State private var showNotionConnectionForm = false
+    @State private var renamingNotionSource: String?
+    @State private var renamedNotionSource = ""
+    @State private var removingNotionSource: String?
+    @State private var confirmNotionSourceRemoval = false
     @State private var integrationError: String?
     @State private var confirmRemoteConflicts = false
     @State private var confirmLocalConflicts = false
     @State private var retryNotionCreate: PendingNotionCreate?
     @State private var confirmNotionCreateRetry = false
+    @State private var draggedWidget: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -179,6 +190,10 @@ private struct SettingsView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
+        .onAppear {
+            notionSourceInput = config.notionDataSourceID
+            showNotionConnectionForm = config.notionSources.isEmpty
+        }
     }
 
     @ViewBuilder private var barSettings: some View {
@@ -200,10 +215,29 @@ private struct SettingsView: View {
     }
 
     @ViewBuilder private var widgetSettings: some View {
+        Section("Preview") {
+            HStack(spacing: 4) {
+                widgetPreview(config.leftWidgetOrder)
+                Spacer(minLength: 4)
+                widgetPreview(config.rightWidgetOrder)
+            }
+            .padding(8)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            Text("Drag rows below to rearrange widgets. Open settings from a display to edit its layout.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         Section("Appearance") {
             SettingsStepper("Glass Variant", value: $config.widgetGlassVariant, range: 0...19)
             SettingsStepper("Height", value: $config.widgetHeight, range: 0...200, step: 0.5)
             SettingsStepper("Corner Radius", value: $config.widgetCornerRadius, range: 0...80)
+        }
+
+        Section("AeroSpace") {
+            ColorPicker("Focused Workspace Start Color", selection: aerospaceColorBinding($config.aerospaceHighlightColor), supportsOpacity: false)
+            ColorPicker("Focused Workspace End Color", selection: aerospaceColorBinding($config.aerospaceHighlightEndColor), supportsOpacity: false)
+            SettingsStepper("Gradient Opacity 1", value: $config.aerospaceGradientOpacity1, range: 0...1, step: 0.05)
+            SettingsStepper("Gradient Opacity 2", value: $config.aerospaceGradientOpacity2, range: 0...1, step: 0.05)
+            SettingsStepper("Gradient Opacity 3", value: $config.aerospaceGradientOpacity3, range: 0...1, step: 0.05)
         }
 
         Section("Widths") {
@@ -215,6 +249,7 @@ private struct SettingsView: View {
             SettingsStepper("Battery", value: $config.batteryWidth, range: 20...150)
             SettingsStepper("Language", value: $config.languageWidth, range: 20...100)
             SettingsStepper("Volume", value: $config.volumeWidth, range: 20...100)
+            SettingsStepper("System Metrics", value: $config.systemMetricsWidth, range: 20...100)
         }
 
         Section("Spacing") {
@@ -224,9 +259,11 @@ private struct SettingsView: View {
 
         Section("Widgets on the Left") {
             widgetRows(config.leftWidgetOrder, left: true)
+            widgetDropArea(left: true)
         }
         Section("Widgets on the Right") {
             widgetRows(config.rightWidgetOrder, left: false)
+            widgetDropArea(left: false)
         }
         Section("Notch") {
             Toggle("Player", isOn: $config.showNotchPlayerWidget)
@@ -239,7 +276,37 @@ private struct SettingsView: View {
 
         Section("Options") {
             Toggle("Show Battery Percentage", isOn: $config.showBatteryPercentage)
+            Toggle("Show Volume Percentage", isOn: $config.showVolumePercentage)
             Toggle("Show Wi-Fi Name", isOn: $config.showWiFiName)
+        }
+    }
+
+    private func widgetDropArea(left: Bool) -> some View {
+        Text("Drop here to move to the end")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 24)
+            .contentShape(Rectangle())
+            .onDrop(of: [UTType.text], isTargeted: nil) { _ in
+                guard let widget = draggedWidget else { return false }
+                config.leftWidgetOrder.removeAll { $0 == widget }
+                config.rightWidgetOrder.removeAll { $0 == widget }
+                if left { config.leftWidgetOrder.append(widget) }
+                else { config.rightWidgetOrder.append(widget) }
+                draggedWidget = nil
+                return true
+            }
+    }
+
+    @ViewBuilder
+    private func widgetPreview(_ order: [String]) -> some View {
+        ForEach(order.filter { widgetVisibility($0).wrappedValue }, id: \.self) { widget in
+            Text(widgetName(widget))
+                .font(.system(size: 9))
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 4))
         }
     }
 
@@ -247,6 +314,9 @@ private struct SettingsView: View {
     private func widgetRows(_ order: [String], left: Bool) -> some View {
         ForEach(Array(order.enumerated()), id: \.element) { index, widget in
             HStack {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .help("Drag to rearrange widgets")
                 Toggle(widgetName(widget), isOn: widgetVisibility(widget))
                 Spacer()
                 Button { moveWidget(widget, left: left, offset: -1) } label: { Image(systemName: "chevron.up") }
@@ -257,6 +327,13 @@ private struct SettingsView: View {
                     Image(systemName: left ? "arrow.right" : "arrow.left")
                 }.help(left ? "Move to right side" : "Move to left side")
             }
+            .onDrag {
+                draggedWidget = widget
+                return NSItemProvider(object: widget as NSString)
+            }
+            .onDrop(of: [UTType.text], delegate: WidgetDropDelegate(
+                target: widget, left: left, config: config, draggedWidget: $draggedWidget
+            ))
         }
     }
 
@@ -266,6 +343,7 @@ private struct SettingsView: View {
         case "aerospace": "AeroSpace"
         case "active_app": "Active App"
         case "notes": "Notes"
+        case "system_metrics": "System Metrics"
         case "wifi": "Wi-Fi"
         case "battery": "Battery"
         case "language": "Language"
@@ -281,6 +359,7 @@ private struct SettingsView: View {
         case "aerospace": $config.showAerospaceWidget
         case "active_app": $config.showActiveAppWidget
         case "notes": $config.showNotesWidget
+        case "system_metrics": $config.showSystemMetricsWidget
         case "wifi": $config.showWiFiWidget
         case "battery": $config.showBatteryWidget
         case "language": $config.showLanguageWidget
@@ -318,21 +397,45 @@ private struct SettingsView: View {
                 Toggle("Enable Notion Sync", isOn: $config.notionEnabled)
                     .onChange(of: config.notionEnabled) { _, enabled in
                         if enabled {
-                            connectNotion()
+                            enableNotionSync()
                         } else {
                             notesModel.configureNotion(token: nil, dataSourceID: nil)
                             config.save()
                             integrationError = nil
                         }
                     }
-                TextField("Data Source ID", text: $config.notionDataSourceID)
-                SecureField("Integration Token", text: $notionToken)
-                Text("Leave the token empty to keep the saved credential.")
-                    .font(.caption).foregroundStyle(.secondary)
-                TextField("Database ID", text: $notionDatabaseID)
-                Button("Find Data Source", action: resolveNotionDatabase)
-                HStack {
+                notionDatabaseList
+                Button(showNotionConnectionForm ? "Hide Connection Fields" : "Add Database…") {
+                    showNotionConnectionForm.toggle()
+                    notionToken = ""
+                    integrationError = nil
+                    if showNotionConnectionForm {
+                        notionSourceInput = ""
+                        notionSourceName = ""
+                        notionDatabaseID = ""
+                    }
+                }
+                if !showNotionConnectionForm, !config.notionDataSourceID.isEmpty {
+                    Button("Update Token…") {
+                        notionSourceInput = config.notionDataSourceID
+                        notionSourceName = config.notionSources.first {
+                            NotesModel.sameSource($0.key, config.notionDataSourceID)
+                        }?.value ?? ""
+                        notionDatabaseID = ""
+                        showNotionConnectionForm = true
+                    }
+                }
+                if showNotionConnectionForm {
+                    TextField("Database Name", text: $notionSourceName)
+                    TextField("Data Source ID", text: $notionSourceInput)
+                    SecureField("Integration Token", text: $notionToken)
+                    Text("Leave the token empty to keep the saved credential. All databases use the same token.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("Database ID", text: $notionDatabaseID)
+                    Button("Find Data Source", action: resolveNotionDatabase)
                     Button("Save Connection", action: connectNotion)
+                }
+                HStack {
                     Button("Sync Now") {
                         integrationError = nil
                         notesModel.syncNotion()
@@ -354,7 +457,7 @@ private struct SettingsView: View {
                     Text("Loading local notes…")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Existing local notes sync automatically after the connection is ready.")
+                Text("Existing local notes sync with the first connected database.")
                     .font(.caption).foregroundStyle(.secondary)
                 if !pendingNotionCreates.isEmpty {
                     Text("Check these notes in Notion before retrying: a previous send may have succeeded.")
@@ -438,6 +541,141 @@ private struct SettingsView: View {
         } message: { note in
             Text("First check the original Notion database for ‘\(note.title)’ on \(note.dateKey), including its Local ID. Retry only if the note is absent; otherwise a duplicate may be created.")
         }
+        .alert("Remove this database?", isPresented: $confirmNotionSourceRemoval) {
+            Button("Remove", role: .destructive) { removeNotionDatabase() }
+            Button("Cancel", role: .cancel) { removingNotionSource = nil }
+        } message: {
+            Text("The connection will be removed. Notes and pending changes remain on this Mac and can sync again if the database is reconnected. Nothing is deleted from Notion.")
+        }
+    }
+
+    private var filteredNotionSources: [String] {
+        let query = notionSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        return config.notionSources.keys.filter { id in
+            query.isEmpty || id.localizedCaseInsensitiveContains(query) ||
+                (config.notionSources[id] ?? "").localizedCaseInsensitiveContains(query)
+        }.sorted {
+            let first = config.notionSources[$0] ?? $0
+            let second = config.notionSources[$1] ?? $1
+            let order = first.localizedStandardCompare(second)
+            return order == .orderedSame ? $0 < $1 : order == .orderedAscending
+        }
+    }
+
+    private var notionDatabaseList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Databases").font(.headline)
+                Spacer()
+                Text("\(config.notionSources.count)").foregroundStyle(.secondary)
+            }
+            if config.notionSources.isEmpty {
+                Text("No databases connected.").foregroundStyle(.secondary)
+            } else {
+                TextField("Search databases", text: $notionSearch)
+                if filteredNotionSources.isEmpty {
+                    Text("No matching databases.").foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(filteredNotionSources, id: \.self) { id in
+                                notionDatabaseRow(id)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 180)
+                }
+            }
+        }
+    }
+
+    private func notionDatabaseRow(_ id: String) -> some View {
+        HStack {
+            if renamingNotionSource == id {
+                TextField("Database Name", text: $renamedNotionSource)
+                Button("Save") { renameNotionDatabase(id) }
+                    .disabled(renamedNotionSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel") { renamingNotionSource = nil }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(config.notionSources[id] ?? id).lineLimit(1)
+                        if NotesModel.sameSource(id, config.notionDataSourceID) {
+                            Text("Active").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(id).font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary).textSelection(.enabled).lineLimit(1)
+                }
+                Spacer()
+                if !NotesModel.sameSource(id, config.notionDataSourceID) {
+                    Button("Select") { selectNotionDatabase(id) }
+                }
+                Button("Rename") {
+                    renamedNotionSource = config.notionSources[id] ?? ""
+                    renamingNotionSource = id
+                }
+                Button("Remove…") {
+                    removingNotionSource = id
+                    confirmNotionSourceRemoval = true
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func renameNotionDatabase(_ id: String) {
+        let name = renamedNotionSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, config.notionSources[id] != nil else { return }
+        config.notionSources[id] = name
+        config.save()
+        renamingNotionSource = nil
+    }
+
+    private func selectNotionDatabase(_ id: String) {
+        guard config.notionSources[id] != nil else { return }
+        config.notionDataSourceID = id
+        config.save()
+        if config.notionEnabled {
+            enableNotionSync()
+        } else {
+            integrationError = nil
+        }
+    }
+
+    private func removeNotionDatabase() {
+        guard let id = removingNotionSource, config.notionSources[id] != nil else { return }
+        let wasActive = config.removeNotionSource(id)
+        removingNotionSource = nil
+        if renamingNotionSource == id { renamingNotionSource = nil }
+        if wasActive {
+            if let next = config.notionSources.keys.first(where: { NotesModel.sameSource($0, config.notionDataSourceID) }) {
+                selectNotionDatabase(next)
+                return
+            }
+            config.notionEnabled = false
+            notesModel.configureNotion(token: nil, dataSourceID: nil)
+            integrationError = nil
+        }
+        config.save()
+    }
+
+    private func enableNotionSync() {
+        do {
+            guard !config.notionDataSourceID.isEmpty,
+                  let token = try NotionCredentials.load(), !token.isEmpty else {
+                showNotionConnectionForm = true
+                integrationError = "Add a database and save an integration token to enable sync."
+                config.save()
+                return
+            }
+            notesModel.configureNotion(token: token, dataSourceID: config.notionDataSourceID)
+            integrationError = nil
+            config.save()
+        } catch {
+            integrationError = error.localizedDescription
+        }
     }
 
     private func resolveNotionDatabase() {
@@ -451,10 +689,15 @@ private struct SettingsView: View {
             let database = notionDatabaseID.trimmingCharacters(in: .whitespacesAndNewlines)
             Task {
                 do {
-                    config.notionDataSourceID = try await NotionClient(token: token, dataSourceID: "")
+                    let sourceID = try await NotionClient(token: token, dataSourceID: "")
                         .resolveSingleDataSourceID(databaseID: database)
+                    guard showNotionConnectionForm,
+                          notionDatabaseID.trimmingCharacters(in: .whitespacesAndNewlines) == database else { return }
+                    notionSourceInput = sourceID
                     integrationError = nil
                 } catch {
+                    guard showNotionConnectionForm,
+                          notionDatabaseID.trimmingCharacters(in: .whitespacesAndNewlines) == database else { return }
                     integrationError = error.localizedDescription
                 }
             }
@@ -465,7 +708,7 @@ private struct SettingsView: View {
 
     private func connectNotion() {
         do {
-            guard let sourceID = normalizedNotionID(config.notionDataSourceID) else {
+            guard let sourceID = normalizedNotionID(notionSourceInput) else {
                 integrationError = "Enter a valid Notion data source ID."
                 return
             }
@@ -476,10 +719,19 @@ private struct SettingsView: View {
                 return
             }
             notionToken = ""
+            let existingKey = config.notionSources.keys.first { NotesModel.sameSource($0, sourceID) }
+            let existingName = existingKey.flatMap { config.notionSources[$0] }
+            if let existingKey { config.notionSources.removeValue(forKey: existingKey) }
+            let name = notionSourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            config.notionSources[sourceID] = name.isEmpty ? (existingName ?? String(sourceID.prefix(8))) : name
+            if config.notionLocalSourceID.isEmpty { config.notionLocalSourceID = sourceID }
+            notionSourceName = ""
             config.notionDataSourceID = sourceID
             config.save()
             notesModel.configureNotion(token: config.notionEnabled ? savedToken : nil,
                                        dataSourceID: sourceID)
+            notionSearch = ""
+            showNotionConnectionForm = false
             integrationError = nil
         } catch {
             integrationError = error.localizedDescription
@@ -544,10 +796,6 @@ private struct SettingsView: View {
         if !notionToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Save Connection to apply the new token."
         }
-        if config.notionEnabled, let source = notesModel.notionSourceID,
-           normalizedNotionID(config.notionDataSourceID) != source {
-            return "Data Source ID changed. Save Connection to apply it."
-        }
         return notesModel.notionStatus
     }
 
@@ -568,6 +816,35 @@ private struct SettingsView: View {
             SettingsStepper("Horizontal Offset", value: $config.notificationsOffsetX, range: -5000...5000)
             SettingsStepper("Vertical Offset", value: $config.notificationsOffsetY, range: -5000...5000)
         }
+    }
+}
+
+private struct WidgetDropDelegate: DropDelegate {
+    let target: String
+    let left: Bool
+    let config: Config
+    @Binding var draggedWidget: String?
+
+    func dropEntered(info: DropInfo) {
+        guard let draggedWidget, draggedWidget != target else { return }
+        var leftOrder = config.leftWidgetOrder.filter { $0 != draggedWidget }
+        var rightOrder = config.rightWidgetOrder.filter { $0 != draggedWidget }
+        if left, let index = leftOrder.firstIndex(of: target) {
+            leftOrder.insert(draggedWidget, at: index)
+        } else if !left, let index = rightOrder.firstIndex(of: target) {
+            rightOrder.insert(draggedWidget, at: index)
+        } else {
+            return
+        }
+        config.leftWidgetOrder = leftOrder
+        config.rightWidgetOrder = rightOrder
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool {
+        guard draggedWidget != nil else { return false }
+        draggedWidget = nil
+        return true
     }
 }
 
@@ -612,4 +889,10 @@ private struct SettingsStepper<Value: Strideable>: View {
     private func decrement() {
         value = max(value.advanced(by: -step), range.lowerBound)
     }
+}
+
+private func aerospaceColorBinding(_ value: Binding<String>) -> Binding<Color> {
+    Binding(get: { AerospaceColor.decode(value.wrappedValue) }, set: { color in
+        if let encoded = AerospaceColor.encode(color) { value.wrappedValue = encoded }
+    })
 }

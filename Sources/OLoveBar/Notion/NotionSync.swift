@@ -15,11 +15,13 @@ extension NotesModel {
         guard !trimmedToken.isEmpty, let sourceID = UUID(uuidString: formatted)?.uuidString.lowercased() else {
             notionToken = nil
             notionSourceID = nil
+            displayedSourceID = nil
             notionStatus = "Not connected"
             return
         }
         notionToken = trimmedToken
         notionSourceID = sourceID
+        displayedSourceID = sourceID
         notionStatus = "Waiting to sync"
         notionTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.syncNotion() }
@@ -91,6 +93,7 @@ extension NotesModel {
                             // Preserve the remote values before allowing a later upload.
                             var backup = Note(title: match.title, body: match.body, completed: match.completed)
                             backup.notionLocalOnly = true
+                            backup.localSourceID = source
                             self.notes[self.displayDate(match.dateKey), default: []].append(backup)
                             self.updateLocal(id: local.id, source: source) { note in
                                 note.notionConflict = false
@@ -109,6 +112,7 @@ extension NotesModel {
                     } else if let match {
                         var backup = Note(title: local.title, body: local.body, completed: local.completed)
                         backup.notionLocalOnly = true
+                        backup.localSourceID = source
                         self.notes[key, default: []].append(backup)
                         self.applyRemote(match, to: local.id, source: source)
                         self.updateLocal(id: local.id, source: source) { $0.notionDirty = false }
@@ -122,6 +126,7 @@ extension NotesModel {
                             note.notionConflict = false
                             note.notionDirty = false
                             note.notionLocalOnly = true
+                            note.localSourceID = source
                         }
                     }
                 }
@@ -131,6 +136,7 @@ extension NotesModel {
                     if preferLocal {
                         var backup = Note(title: task.title, body: task.body, completed: task.completed)
                         backup.notionLocalOnly = true
+                        backup.localSourceID = source
                         self.notes[self.displayDate(task.dateKey), default: []].append(backup)
                         self.deletedNotes[id]?.notionEditedTime = task.lastEditedTime
                     } else {
@@ -253,7 +259,8 @@ extension NotesModel {
 
         for key in Array(notes.keys) {
             guard let day = notes[key] else { continue }
-            for local in day where local.notionSourceID == nil && !local.notionLocalOnly {
+            for local in day where local.notionSourceID == nil && !local.notionLocalOnly &&
+                Self.sameSource(source, localSourceID) {
                 if let match = byLocal[local.id.uuidString.lowercased()] {
                     if let page = match.remoteID { matchedPages.insert(page.lowercased()) }
                     updateUnlinked(id: local.id) { note in

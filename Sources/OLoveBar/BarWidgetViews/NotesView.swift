@@ -61,7 +61,7 @@ struct NotesWidgetView: View {
     }
     
     private func showNotesMenu() {
-        guard let window = NSApp.windows.first(where: { $0 is OLoveBarWindow }),
+        guard let window = NSApp.windows.first(where: { $0 is OLoveBarWindow && $0.frame.contains(NSEvent.mouseLocation) }),
               let contentView = window.contentView else { return }
         
         let menu = NotesMenuView.createMenu(model: model, config: config)
@@ -103,6 +103,26 @@ final class NotesMenuView {
         let headerItem = NSMenuItem()
         headerItem.view = NativeNotesHeader(model: model)
         menu.addItem(headerItem)
+
+        if !config.notionSources.isEmpty {
+            let selectedName = config.notionSources.first {
+                NotesModel.sameSource($0.key, model.notionSourceID ?? config.notionDataSourceID)
+            }?.value ?? "Select database"
+            let selector = NSMenuItem(title: "Database: \(selectedName)", action: nil, keyEquivalent: "")
+            let choices = NSMenu()
+            choices.autoenablesItems = false
+            for (id, name) in config.notionSources.sorted(by: { $0.value.localizedStandardCompare($1.value) == .orderedAscending }) {
+                let choice = NSMenuItem(title: name, action: #selector(NotesSourceTarget.select), keyEquivalent: "")
+                let target = NotesSourceTarget(id: id, model: model, config: config)
+                choice.target = target
+                choice.state = NotesModel.sameSource(id, model.notionSourceID ?? config.notionDataSourceID) ? .on : .off
+                choice.isEnabled = config.notionEnabled && model.notionToken != nil
+                objc_setAssociatedObject(choice, "target", target, .OBJC_ASSOCIATION_RETAIN)
+                choices.addItem(choice)
+            }
+            selector.submenu = choices
+            menu.addItem(selector)
+        }
 
         let datesItem = NSMenuItem()
         datesItem.view = NativeNotesWeekView(model: model)
@@ -215,6 +235,27 @@ final class NotesMenuView {
         
         container.addSubview(textField)
         return container
+    }
+}
+
+@MainActor
+private final class NotesSourceTarget: NSObject {
+    let id: String
+    let model: NotesModel
+    let config: Config
+
+    init(id: String, model: NotesModel, config: Config) {
+        self.id = id
+        self.model = model
+        self.config = config
+    }
+
+    @objc func select() {
+        guard !NotesModel.sameSource(id, model.notionSourceID ?? "") else { return }
+        let token = model.notionToken
+        config.notionDataSourceID = id
+        config.save()
+        model.configureNotion(token: token, dataSourceID: id)
     }
 }
 

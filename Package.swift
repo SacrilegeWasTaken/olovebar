@@ -54,6 +54,7 @@ let package = Package(
         .executableTarget(
             name: "OLoveBar",
             dependencies: ["Utilities", "MacroAPI", "TOMLKit", "KeyboardWrapper"]
-        )
+        ),
+        .testTarget(name: "OLoveBarTests", dependencies: ["OLoveBar"])
     ]
 )
