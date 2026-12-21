@@ -36,7 +36,7 @@ struct NotchControlCenterView: View {
                     ExpandedSlider(
                         value: Binding(
                             get: { self.displayModel.level },
-                            set: { self.displayModel.setBrightness($0) }
+                            set: { if self.displayModel.isAvailable { self.displayModel.setBrightness($0) } }
                         ),
                         icon: "sun.max.fill",
                         id: "display",
@@ -45,11 +45,12 @@ struct NotchControlCenterView: View {
                         width: totalWidth,
                         height: circleSize
                     )
+                    .disabled(!displayModel.isAvailable)
                 } else if expanded == .keyboard {
                     ExpandedSlider(
                         value: Binding(
                             get: { self.keyboardModel.level },
-                            set: { self.keyboardModel.setBrightness($0) }
+                            set: { if self.keyboardModel.isAvailable { self.keyboardModel.setBrightness($0) } }
                         ),
                         icon: "light.min",
                         id: "keyboard",
@@ -58,6 +59,7 @@ struct NotchControlCenterView: View {
                         width: totalWidth,
                         height: circleSize
                     )
+                    .disabled(!keyboardModel.isAvailable)
                 } else if expanded == .volume {
                     ExpandedSlider(
                         value: Binding(
@@ -118,7 +120,16 @@ struct NotchControlCenterView: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(type == .volume && !volumeModel.canSetVolume)
+        .disabled(!isControlAvailable(type))
+    }
+
+    private func isControlAvailable(_ type: ExpandedControl) -> Bool {
+        switch type {
+        case .display: displayModel.isAvailable
+        case .keyboard: keyboardModel.isAvailable
+        case .volume: volumeModel.canSetVolume
+        case .none: true
+        }
     }
 }
 

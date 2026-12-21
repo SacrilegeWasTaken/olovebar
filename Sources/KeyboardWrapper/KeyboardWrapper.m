@@ -1,11 +1,9 @@
 #import <Foundation/Foundation.h>
 #import "include/KeyboardWrapper.h"
 #import <objc/message.h>
-
-@interface CBKeyboardClient : NSObject
-- (float)brightnessForKeyboard:(unsigned long long)keyboardID;
-- (void)setBrightness:(float)brightness forKeyboard:(unsigned long long)keyboardID;
-@end
+#import <objc/runtime.h>
+#import <math.h>
+#import <string.h>
 
 @implementation KeyboardWrapper
 
@@ -13,8 +11,7 @@
     static id client = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSString *frameworkPath = @"/System/Library/PrivateFrameworks/CoreBrightness.framework";
-        NSBundle *bundle = [NSBundle bundleWithPath:frameworkPath];
+        NSBundle *bundle = [NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/CoreBrightness.framework"];
         if ([bundle load]) {
             Class clientClass = NSClassFromString(@"KeyboardBrightnessClient");
             if (clientClass) {
@@ -25,19 +22,29 @@
     return client;
 }
 
-+ (float)getBrightness {
-    id client = [self sharedClient];
-    if (client && [client respondsToSelector:@selector(brightnessForKeyboard:)]) {
-        return ((float(*)(id, SEL, unsigned long long))objc_msgSend)(client, @selector(brightnessForKeyboard:), 1);
-    }
-    return 0.0f;
+static BOOL hasMethod(id client, SEL selector, const char *encoding) {
+    if (![client respondsToSelector:selector]) return NO;
+    Method method = class_getInstanceMethod(object_getClass(client), selector);
+    const char *actual = method ? method_getTypeEncoding(method) : NULL;
+    return actual && strcmp(actual, encoding) == 0;
 }
 
-+ (void)setBrightness:(float)brightness {
++ (BOOL)getBrightness:(float *)brightness {
     id client = [self sharedClient];
-    if (client && [client respondsToSelector:@selector(setBrightness:forKeyboard:)]) {
-        ((void(*)(id, SEL, float, unsigned long long))objc_msgSend)(client, @selector(setBrightness:forKeyboard:), brightness, 1);
-    }
+    SEL getter = NSSelectorFromString(@"brightnessForKeyboard:");
+    SEL setter = NSSelectorFromString(@"setBrightness:forKeyboard:");
+    if (!hasMethod(client, getter, "f24@0:8Q16") || !hasMethod(client, setter, "B28@0:8f16Q20")) return NO;
+    float value = ((float(*)(id, SEL, unsigned long long))objc_msgSend)(client, getter, 1);
+    if (!isfinite(value) || value < 0.0f || value > 1.0f) return NO;
+    *brightness = value;
+    return YES;
+}
+
++ (BOOL)setBrightness:(float)brightness {
+    id client = [self sharedClient];
+    SEL setter = NSSelectorFromString(@"setBrightness:forKeyboard:");
+    if (!hasMethod(client, setter, "B28@0:8f16Q20")) return NO;
+    return ((BOOL(*)(id, SEL, float, unsigned long long))objc_msgSend)(client, setter, brightness, 1);
 }
 
 @end

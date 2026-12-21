@@ -125,16 +125,12 @@ final class VolumeMenuView: NSObject {
         modeItem.isHidden = true
         menu.addItem(modeItem)
         bluetoothSettingsItem.target = self
-        if #available(macOS 27.0, *) {
-            bluetoothSettingsItem.preferredImageVisibility = .hidden
-        }
+        bluetoothSettingsItem.setCompatibleImageVisibility(.hidden)
         bluetoothSettingsItem.isHidden = true
         menu.addItem(bluetoothSettingsItem)
         let settings = NSMenuItem(title: "Sound Settings…", action: #selector(openSettings), keyEquivalent: "")
         settings.target = self
-        if #available(macOS 27.0, *) {
-            settings.preferredImageVisibility = .hidden
-        }
+        settings.setCompatibleImageVisibility(.hidden)
         menu.addItem(.separator())
         menu.addItem(settings)
 
@@ -425,9 +421,7 @@ final class VolumeMenuView: NSObject {
             // AppKit 27 can show a checkmark even with the menu state column hidden.
             // Selection is conveyed by the device badge and accessibility metadata.
             item.state = .off
-            if #available(macOS 27.0, *) {
-                item.preferredImageVisibility = .visible
-            }
+            item.setCompatibleImageVisibility(.visible)
             item.representedObject = device.id
             item.target = self
             deviceItems.append(item)

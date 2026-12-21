@@ -58,7 +58,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let options: NSDictionary = [
-            kAXTrustedCheckOptionPrompt.takeRetainedValue() as NSString: true
+            kAXTrustedCheckOptionPrompt.takeUnretainedValue() as NSString: true
         ]
 
         AXIsProcessTrustedWithOptions(options)
@@ -160,14 +160,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Space-change notifications carry no app info: fall back to the frontmost app.
         let app = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
             ?? NSWorkspace.shared.frontmostApplication
-        guard let pid = app?.processIdentifier else { return }
         fullscreenCheckGeneration += 1
         let generation = fullscreenCheckGeneration
+        guard let app else {
+            applyBarVisibility(hidden: false, position: nil)
+            return
+        }
+        let pid = app.processIdentifier
+        let bundleID = app.bundleIdentifier
 
         // The AX fullscreen check is synchronous IPC to the target app and can
         // block on an unresponsive process: keep it off the main thread.
         Task.detached { [weak self] in
-            let fullscreen = Self.fullscreenState(pid: pid)
+            let fullscreen = Self.fullscreenState(pid: pid, bundleID: bundleID)
             Task { @MainActor in
                 guard let self, self.fullscreenCheckGeneration == generation else { return }
                 self.applyBarVisibility(hidden: fullscreen.hidden, position: fullscreen.position)
@@ -196,12 +201,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private nonisolated static func fullscreenState(pid: pid_t) -> (hidden: Bool, position: CGPoint?) {
+    private nonisolated static func fullscreenState(pid: pid_t, bundleID: String?) -> (hidden: Bool, position: CGPoint?) {
+        if MenuAccessPermission.current == .systemAppProtectionOverride,
+           bundleID?.isEmpty != false { return (false, nil) }
+        guard MenuAccessPermission.isTrusted(targetBundleID: bundleID) else { return (false, nil) }
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.5)
         var frontWindow: AnyObject?
         guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &frontWindow) == .success,
-              let frontWindow else { return (false, nil) }
+              let frontWindow, CFGetTypeID(frontWindow) == AXUIElementGetTypeID() else { return (false, nil) }
         let window = frontWindow as! AXUIElement
         var fullscreenValue: AnyObject?
         guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullscreenValue) == .success,

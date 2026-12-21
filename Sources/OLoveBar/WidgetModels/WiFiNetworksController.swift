@@ -4,6 +4,7 @@ import CoreLocation
 import Network
 import SystemConfiguration
 import SwiftUI
+import ObjectiveC
 
 struct ScannedNetwork: Identifiable, Equatable, Sendable {
     let ssid: String
@@ -422,8 +423,19 @@ final class WiFiNetworksController: NSObject, ObservableObject, CLLocationManage
 
     // Existing optional hotspot metadata is unavailable on some OS releases.
     private nonisolated static func isPersonalHotspot(_ object: NSObject) -> Bool {
-        guard object.responds(to: NSSelectorFromString("isPersonalHotspot")) else { return false }
-        return (object.value(forKey: "isPersonalHotspot") as? Bool) ?? false
+        let selector = NSSelectorFromString("isPersonalHotspot")
+        guard object.responds(to: selector), let method = class_getInstanceMethod(type(of: object), selector),
+              let encoding = method_getTypeEncoding(method) else { return false }
+        switch String(cString: encoding) {
+        case "B16@0:8":
+            typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
+            return unsafeBitCast(method_getImplementation(method), to: Getter.self)(object, selector)
+        case "c16@0:8":
+            typealias Getter = @convention(c) (AnyObject, Selector) -> Int8
+            return unsafeBitCast(method_getImplementation(method), to: Getter.self)(object, selector) != 0
+        default:
+            return false
+        }
     }
 }
 

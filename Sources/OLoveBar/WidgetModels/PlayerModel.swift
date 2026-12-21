@@ -1,5 +1,4 @@
 import SwiftUI
-import Utilities
 
 @MainActor
 public final class PlayerModel: ObservableObject {
@@ -12,11 +11,18 @@ public final class PlayerModel: ObservableObject {
     @Published public var isPlaying: Bool = false
     @Published public var duration: Double = 0
     @Published public var elapsedTime: Double = 0
+    @Published public private(set) var isServiceAvailable = false
 
     private var helperProcess: Process?
     private var progressTimer: Timer?
     private var scriptURL: URL?
-    nonisolated(unsafe) private var lineBuffer = ""
+    private var lineBuffer = Data()
+    private var startupTimeout: Task<Void, Never>?
+    private var toolchainCheck: Task<Void, Never>?
+    private var restartTask: Task<Void, Never>?
+    private var hasReceivedSnapshot = false
+    private var consecutiveFailures = 0
+    private let maxConsecutiveFailures = 3
 
     private var helperStartedAt: Date?
     private var helperRestartDelay: TimeInterval = 2
@@ -28,88 +34,162 @@ public final class PlayerModel: ObservableObject {
 
     deinit {
         helperProcess?.terminate()
+        startupTimeout?.cancel()
+        toolchainCheck?.cancel()
+        restartTask?.cancel()
         if let url = scriptURL { try? FileManager.default.removeItem(at: url) }
     }
 
     // MARK: - Helper Process
 
     private func startHelper() {
-        let tempDir = FileManager.default.temporaryDirectory
-        let scriptPath = tempDir.appendingPathComponent("olovebar_mr_helper.swift")
+        guard helperProcess == nil, toolchainCheck == nil, consecutiveFailures < maxConsecutiveFailures else { return }
+        toolchainCheck = Task { [weak self] in
+            let available = await Task.detached(priority: .utility) { Self.hasSwiftToolchain() }.value
+            guard let self, !Task.isCancelled else { return }
+            self.toolchainCheck = nil
+            guard available else { self.markUnavailable(); return }
+            self.launchHelper()
+        }
+    }
+
+    private func launchHelper() {
+        let executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
+            markUnavailable()
+            return
+        }
+        let scriptPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("olovebar_mr_helper-\(UUID().uuidString).swift")
         do {
             try MediaRemote.helperScript.write(to: scriptPath, atomically: true, encoding: .utf8)
         } catch {
-            print("[error]:[PlayerModel] Failed to write helper script: \(error)")
+            markUnavailable()
             return
         }
-        self.scriptURL = scriptPath
-
+        scriptURL = scriptPath
+        lineBuffer.removeAll(keepingCapacity: true)
+        hasReceivedSnapshot = false
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        process.executableURL = executableURL
         process.arguments = [scriptPath.path]
         process.standardError = FileHandle.nullDevice
-
         let pipe = Pipe()
         process.standardOutput = pipe
-
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        pipe.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
             let data = handle.availableData
-            guard !data.isEmpty else {
+            if data.isEmpty {
                 handle.readabilityHandler = nil
                 return
             }
-            guard let self = self, let chunk = String(data: data, encoding: .utf8) else { return }
-            self.lineBuffer.append(chunk)
-
-            while let newlineRange = self.lineBuffer.range(of: "\n") {
-                let line = String(self.lineBuffer[self.lineBuffer.startIndex..<newlineRange.lowerBound])
-                self.lineBuffer = String(self.lineBuffer[newlineRange.upperBound...])
-                if !line.isEmpty {
-                    Task { @MainActor [weak self] in
-                        self?.parseLine(line)
-                    }
-                }
+            DispatchQueue.main.async { [weak self, weak process] in
+                guard let self, let process, self.helperProcess === process else { return }
+                self.consume(data)
             }
         }
 
         process.terminationHandler = { [weak self] proc in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-
-                // Back off exponentially on rapid failures; a helper that ran for
-                // a while gets a fresh, fast restart.
-                let uptime = self.helperStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-                if uptime > 60 {
-                    self.helperRestartDelay = 2
-                } else {
-                    self.helperRestartDelay = min(self.helperRestartDelay * 2, self.helperRestartDelayMax)
-                }
-
-                print("[warn]:[PlayerModel] Helper exited with code \(proc.terminationStatus), restarting in \(Int(self.helperRestartDelay))s...")
-                DispatchQueue.main.asyncAfter(deadline: .now() + self.helperRestartDelay) {
-                    Task { @MainActor in
-                        self.startHelper()
-                    }
-                }
+                guard let self, self.helperProcess === proc else { return }
+                self.helperExited(proc, pipe: pipe)
             }
         }
 
         do {
             try process.run()
-            self.helperProcess = process
-            self.helperStartedAt = Date()
-            print("[info]:[PlayerModel] Helper process started (PID: \(process.processIdentifier))")
+            helperProcess = process
+            helperStartedAt = Date()
+            startupTimeout = Task { [weak self, weak process] in
+                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                guard let self, let process, self.helperProcess === process, !self.hasReceivedSnapshot else { return }
+                self.markUnavailable()
+                if process.isRunning { process.terminate() }
+            }
         } catch {
-            print("[error]:[PlayerModel] Failed to start helper: \(error)")
+            pipe.fileHandleForReading.readabilityHandler = nil
+            removeScript()
+            markUnavailable()
         }
     }
 
-    private func parseLine(_ line: String) {
-        guard let data = line.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return
+    private nonisolated static func hasSwiftToolchain() -> Bool {
+        // /usr/bin/swift is a system shim even if no developer toolchain is installed.
+        // xcode-select -p reports configuration without requesting tool installation.
+        let selector = Process()
+        selector.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        selector.arguments = ["-p"]
+        let output = Pipe()
+        selector.standardOutput = output
+        selector.standardError = FileHandle.nullDevice
+        do { try selector.run() } catch { return false }
+        selector.waitUntilExit()
+        guard selector.terminationStatus == 0,
+              let path = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else { return false }
+        let developer = URL(fileURLWithPath: path, isDirectory: true)
+        return ["usr/bin/swift", "Toolchains/XcodeDefault.xctoolchain/usr/bin/swift"].contains {
+            FileManager.default.isExecutableFile(atPath: developer.appendingPathComponent($0).path)
         }
-        applyUpdate(json)
+    }
+
+    private func consume(_ data: Data) {
+        lineBuffer.append(data)
+        while let newline = lineBuffer.firstIndex(of: 10) {
+            let line = Data(lineBuffer[..<newline])
+            lineBuffer.removeSubrange(...newline)
+            guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            if json["unavailable"] as? Bool == true {
+                consecutiveFailures = maxConsecutiveFailures
+                markUnavailable()
+                continue
+            }
+            hasReceivedSnapshot = true
+            startupTimeout?.cancel()
+            startupTimeout = nil
+            isServiceAvailable = true
+            applyUpdate(json)
+        }
+    }
+
+    private func helperExited(_ process: Process, pipe: Pipe) {
+        pipe.fileHandleForReading.readabilityHandler = nil
+        helperProcess = nil
+        startupTimeout?.cancel()
+        startupTimeout = nil
+        removeScript()
+        markUnavailable()
+        let uptime = helperStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        if process.terminationStatus == 78 { return }
+        if hasReceivedSnapshot && uptime > 60 {
+            consecutiveFailures = 0
+            helperRestartDelay = 2
+        } else {
+            consecutiveFailures += 1
+            helperRestartDelay = min(helperRestartDelay * 2, helperRestartDelayMax)
+        }
+        guard consecutiveFailures < maxConsecutiveFailures else { return }
+        let delay = helperRestartDelay
+        restartTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            self?.startHelper()
+        }
+    }
+
+    private func removeScript() {
+        if let scriptURL { try? FileManager.default.removeItem(at: scriptURL) }
+        scriptURL = nil
+    }
+
+    private func markUnavailable() {
+        isServiceAvailable = false
+        title = "Now Playing unavailable"
+        artist = ""
+        album = ""
+        artwork = nil
+        isPlaying = false
+        duration = 0
+        elapsedTime = 0
+        syncProgressTimer()
     }
 
     private func applyUpdate(_ info: [String: Any]) {
@@ -158,22 +238,29 @@ public final class PlayerModel: ObservableObject {
     // MARK: - Controls (direct — works from compiled binaries)
 
     public func playPause() {
-        MediaRemote.sendCommand(.togglePlayPause)
+        sendCommand(.togglePlayPause)
     }
 
     public func next() {
-        MediaRemote.sendCommand(.nextTrack)
+        sendCommand(.nextTrack)
     }
 
     public func previous() {
-        MediaRemote.sendCommand(.previousTrack)
+        sendCommand(.previousTrack)
+    }
+
+    private func sendCommand(_ command: MediaRemote.Command) {
+        if !MediaRemote.sendCommand(command) {
+            print("[warn]:[PlayerModel] Media command unavailable")
+        }
     }
 
     /// Seek to position; fraction in 0...1 (0 = start, 1 = end).
     public func seek(to fraction: Double) {
+        guard isServiceAvailable, duration.isFinite, duration > 0, fraction.isFinite else { return }
         let clamped = max(0, min(1, fraction))
         let seconds = duration * clamped
-        MediaRemote.setElapsedTime(seconds)
+        guard MediaRemote.setElapsedTime(seconds) else { return }
         elapsedTime = seconds
     }
 }

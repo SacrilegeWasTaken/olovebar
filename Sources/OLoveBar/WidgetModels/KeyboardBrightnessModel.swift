@@ -1,26 +1,31 @@
 import Foundation
 import SwiftUI
-import MacroAPI
 import KeyboardWrapper
 
 @MainActor
 public final class KeyboardBrightnessModel: ObservableObject {
     public static let shared = KeyboardBrightnessModel()
-    
-    @Published var level: Float = 0.0
+
+    @Published private(set) var level: Float = 0
+    @Published private(set) var isAvailable = false
+
     public init() {
         update()
     }
-    
+
     func update() {
-        let brightness = min(1.0, max(0.0, KeyboardWrapper.getBrightness()))
-        if level != brightness {
-            level = brightness
-        }
+        var brightness: Float = 0
+        let available = KeyboardWrapper.getBrightness(&brightness)
+        if isAvailable != available { isAvailable = available }
+        if available, level != brightness { level = brightness }
     }
-    
+
     func setBrightness(_ value: Float) {
-        self.level = max(0.0, min(1.0, value))
-        KeyboardWrapper.setBrightness(self.level)
+        guard isAvailable, value.isFinite else { return }
+        guard KeyboardWrapper.setBrightness(max(0, min(1, value))) else {
+            isAvailable = false
+            return
+        }
+        update()
     }
 }

@@ -2,63 +2,55 @@ import Foundation
 import CoreGraphics
 import SwiftUI
 import MacroAPI
-#if canImport(Darwin)
 import Darwin
-#endif
 
-// Function pointers
 typealias DisplayServicesGetBrightnessFunc = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
 typealias DisplayServicesSetBrightnessFunc = @convention(c) (CGDirectDisplayID, Float) -> Int32
 
 @MainActor
-@LogFunctions(.Widgets([.volumeModel])) // Reusing volume model logs category for simplicity
+@LogFunctions(.Widgets([.volumeModel]))
 public final class DisplayBrightnessModel: ObservableObject {
     public static let shared = DisplayBrightnessModel()
-    
-    @Published var level: Float = 0.5
-    
+
+    @Published private(set) var level: Float = 0
+    @Published private(set) var isAvailable = false
+
     private var getBrightnessFunc: DisplayServicesGetBrightnessFunc?
     private var setBrightnessFunc: DisplayServicesSetBrightnessFunc?
-    
+
     public init() {
-        // Load CoreDisplay or DisplayServices dynamically to avoid linker errors
         let paths = [
             "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices",
             "/System/Library/PrivateFrameworks/CoreDisplay.framework/CoreDisplay"
         ]
-        
-        var handle: UnsafeMutableRawPointer?
         for path in paths {
-            handle = dlopen(path, RTLD_LAZY)
-            if handle != nil {
-                break
+            guard let handle = dlopen(path, RTLD_LAZY | RTLD_LOCAL) else { continue }
+            guard let get = dlsym(handle, "DisplayServicesGetBrightness"),
+                  let set = dlsym(handle, "DisplayServicesSetBrightness") else {
+                dlclose(handle)
+                continue
             }
+            getBrightnessFunc = unsafeBitCast(get, to: DisplayServicesGetBrightnessFunc.self)
+            setBrightnessFunc = unsafeBitCast(set, to: DisplayServicesSetBrightnessFunc.self)
+            break
         }
-        
-        if let handle = handle {
-            if let getPtr = dlsym(handle, "DisplayServicesGetBrightness") {
-                getBrightnessFunc = unsafeBitCast(getPtr, to: DisplayServicesGetBrightnessFunc.self)
-            }
-            if let setPtr = dlsym(handle, "DisplayServicesSetBrightness") {
-                setBrightnessFunc = unsafeBitCast(setPtr, to: DisplayServicesSetBrightnessFunc.self)
-            }
-        }
-        
         update()
     }
-    
+
     func update() {
-        guard let getFunc = getBrightnessFunc else { return }
-        var brightness: Float = 0.0
-        let err = getFunc(CGMainDisplayID(), &brightness)
-        if err == 0, level != brightness {
-            self.level = brightness
-        }
+        var brightness: Float = 0
+        let available = getBrightnessFunc?(CGMainDisplayID(), &brightness) == 0 &&
+            brightness.isFinite && (0...1).contains(brightness)
+        if isAvailable != available { isAvailable = available }
+        if available, level != brightness { level = brightness }
     }
-    
+
     func setBrightness(_ value: Float) {
-        self.level = max(0.0, min(1.0, value))
-        guard let setFunc = setBrightnessFunc else { return }
-        _ = setFunc(CGMainDisplayID(), self.level)
+        guard isAvailable, value.isFinite, let setBrightnessFunc else { return }
+        guard setBrightnessFunc(CGMainDisplayID(), max(0, min(1, value))) == 0 else {
+            isAvailable = false
+            return
+        }
+        update()
     }
 }

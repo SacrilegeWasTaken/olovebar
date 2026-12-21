@@ -1,14 +1,13 @@
 // LiquidGlassBackground.swift
-// A SwiftUI wrapper around Apple’s private NSGlassEffectView.
-// Provides easy access to every liquid‑glass variant (0–19).
+// A SwiftUI wrapper around NSGlassEffectView with optional private variants.
 
 
 import SwiftUI
 import AppKit
+import ObjectiveC
 
 
-/// All 20 available liquid‑glass variants.
-/// Apple does not publicly describe how each value looks so experiment and pick the one you like!
+/// The configured Liquid Glass variants, whose private visual meanings vary by system.
 public enum GlassVariant: Int, CaseIterable, Identifiable, Sendable {
     case v0  = 0,  v1  = 1,  v2  = 2,  v3  = 3,  v4  = 4
     case v5  = 5,  v6  = 6,  v7  = 7,  v8  = 8,  v9  = 9
@@ -23,7 +22,7 @@ public enum GlassVariant: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// A SwiftUI view that embeds its content inside Apple’s private liquid‑glass material.
+/// Embeds SwiftUI content in the public Liquid Glass view, using a private variant when supported.
 ///
 /// ```swift
 /// GlassBackground(variant: .v11, cornerRadius: 12) {
@@ -43,7 +42,7 @@ public struct LiquidGlassBackground<Content: View>: NSViewRepresentable {
 
     /// Creates a new liquid‑glass container.
     /// - Parameters:
-    ///   - variant: Any ``GlassVariant`` (0–19). Defaults to `.v11`, which is visually super pleasing
+    ///   - variant: Any ``GlassVariant`` (0–19), defaulting to `.v11`.
     ///   - cornerRadius: Corner radius in points. Defaults to `10`.
     ///   - content: Your SwiftUI hierarchy.
     public init(
@@ -57,56 +56,48 @@ public struct LiquidGlassBackground<Content: View>: NSViewRepresentable {
     }
 
 
-    @inline(__always)
-    private func setterSelector(for key: String, privateVariant: Bool = true) -> Selector? {
-        guard !key.isEmpty else { return nil }
-        let name: String
-        if privateVariant {
-            let cleaned = key.hasPrefix("_") ? key : "_" + key
-            name = "set" + cleaned
-        } else {
-            let first = String(key.prefix(1)).uppercased()
-            let rest  = String(key.dropFirst())
-            name = "set" + first + rest
-        }
-        return NSSelectorFromString(name + ":")
-    }
-
     private typealias VariantSetterIMP = @convention(c) (AnyObject, Selector, Int) -> Void
 
-    private func callPrivateVariantSetter(on object: AnyObject, value: Int) {
-        guard
-            let sel   = setterSelector(for: "variant", privateVariant: true),
-            let m     = class_getInstanceMethod(object_getClass(object), sel)
-        else {
-            return
+    private func applyVariant(to glass: NSGlassEffectView) {
+        let selector = NSSelectorFromString("set_variant:")
+        let value = variant.rawValue
+        if GlassVariant(rawValue: value) != nil,
+           glass.responds(to: selector),
+           let method = class_getInstanceMethod(type(of: glass), selector),
+           let encoding = method_getTypeEncoding(method),
+           String(cString: encoding) == "v24@0:8q16" {
+            let setter = unsafeBitCast(method_getImplementation(method), to: VariantSetterIMP.self)
+            setter(glass, selector, value)
+        } else {
+            glass.style = .regular
         }
-        let imp = method_getImplementation(m)
-        let f   = unsafeBitCast(imp, to: VariantSetterIMP.self)
-        f(object, sel, value)
     }
 
+    private func configure(_ glass: NSGlassEffectView) {
+        glass.cornerRadius = max(0, cornerRadius)
+        applyVariant(to: glass)
+    }
 
+    private func configure(_ fallback: NSVisualEffectView) {
+        fallback.material = .underWindowBackground
+        fallback.wantsLayer = true
+        fallback.layer?.cornerRadius = max(0, cornerRadius)
+        fallback.layer?.masksToBounds = true
+    }
 
     public func makeNSView(context: Context) -> NSView {
-        // `NSGlassEffectView` is private. Look it up dynamically to avoid compile‑time coupling.
-        if let glassType = NSClassFromString("NSGlassEffectView") as? NSView.Type {
-            let glass = glassType.init(frame: .zero)
-            glass.setValue(cornerRadius, forKey: "cornerRadius")
-            callPrivateVariantSetter(on: glass, value: variant.rawValue)
+        let hosting = NSHostingView(rootView: content)
+        hosting.translatesAutoresizingMaskIntoConstraints = false
 
-            let hosting = NSHostingView(rootView: content)
-            hosting.translatesAutoresizingMaskIntoConstraints = false
-            glass.setValue(hosting, forKey: "contentView")
+        if NSClassFromString("NSGlassEffectView") != nil {
+            let glass = NSGlassEffectView(frame: .zero)
+            configure(glass)
+            glass.contentView = hosting
             return glass
         }
 
-        // Fallback for earlier macOS – use an ordinary blur.
         let fallback = NSVisualEffectView()
-        fallback.material = .underWindowBackground
-
-        let hosting = NSHostingView(rootView: content)
-        hosting.translatesAutoresizingMaskIntoConstraints = false
+        configure(fallback)
         fallback.addSubview(hosting)
         NSLayoutConstraint.activate([
             hosting.leadingAnchor.constraint(equalTo: fallback.leadingAnchor),
@@ -118,10 +109,12 @@ public struct LiquidGlassBackground<Content: View>: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
-        if let hosting = nsView.value(forKey: "contentView") as? NSHostingView<Content> {
-            hosting.rootView = content
+        if let glass = nsView as? NSGlassEffectView {
+            (glass.contentView as? NSHostingView<Content>)?.rootView = content
+            configure(glass)
+        } else if let fallback = nsView as? NSVisualEffectView {
+            fallback.subviews.compactMap { $0 as? NSHostingView<Content> }.first?.rootView = content
+            configure(fallback)
         }
-        nsView.setValue(cornerRadius, forKey: "cornerRadius")
-        callPrivateVariantSetter(on: nsView, value: variant.rawValue)
     }
 }

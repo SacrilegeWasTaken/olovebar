@@ -1,6 +1,5 @@
 import Foundation
 import os
-import Utilities
 
 /// Thin wrapper for MediaRemote.framework private APIs.
 /// On macOS 15.4+, only Apple-entitled processes can READ now-playing info.
@@ -44,8 +43,12 @@ public enum MediaRemote {
     }
 
     /// Seek to position in seconds (elapsed time).
-    public static func setElapsedTime(_ seconds: Double) {
-        _setElapsedTime?(seconds)
+    @discardableResult
+    public static func setElapsedTime(_ seconds: Double) -> Bool {
+        guard let fn = _setElapsedTime, seconds.isFinite, seconds >= 0 else { return false }
+        fn(seconds)
+        // The private function has no return value; availability is the only confirmation.
+        return true
     }
 
     // MARK: - Helper Script for Reading Now-Playing Info
@@ -55,8 +58,14 @@ public enum MediaRemote {
     static let helperScript = #"""
     import Foundation
 
-    let bundle = CFBundleCreate(kCFAllocatorDefault,
-        NSURL(fileURLWithPath: "/System/Library/PrivateFrameworks/MediaRemote.framework"))!
+    func unavailable() -> Never {
+        print("{\"unavailable\":true}")
+        fflush(stdout)
+        exit(78)
+    }
+
+    guard let bundle = CFBundleCreate(kCFAllocatorDefault,
+        NSURL(fileURLWithPath: "/System/Library/PrivateFrameworks/MediaRemote.framework")) else { unavailable() }
 
     func sym<T>(_ name: String) -> T? {
         guard let ptr = CFBundleGetFunctionPointerForName(bundle, name as CFString) else { return nil }
@@ -73,10 +82,10 @@ public enum MediaRemote {
     typealias GetInfoFn = @convention(c) (DispatchQueue, @escaping ([String: Any]) -> Void) -> Void
     typealias GetIsPlayingFn = @convention(c) (DispatchQueue, @escaping (Bool) -> Void) -> Void
 
-    let register: RegisterFn? = sym("MRMediaRemoteRegisterForNowPlayingNotifications")
-    let setWants: SetWantsFn? = sym("MRMediaRemoteSetWantsNowPlayingNotifications")
-    let getInfo: GetInfoFn? = sym("MRMediaRemoteGetNowPlayingInfo")
-    let getIsPlaying: GetIsPlayingFn? = sym("MRMediaRemoteGetNowPlayingApplicationIsPlaying")
+    guard let register: RegisterFn = sym("MRMediaRemoteRegisterForNowPlayingNotifications"),
+          let setWants: SetWantsFn = sym("MRMediaRemoteSetWantsNowPlayingNotifications"),
+          let getInfo: GetInfoFn = sym("MRMediaRemoteGetNowPlayingInfo"),
+          let getIsPlaying: GetIsPlayingFn = sym("MRMediaRemoteGetNowPlayingApplicationIsPlaying") else { unavailable() }
 
     let kTitle = dataPtr("kMRMediaRemoteNowPlayingInfoTitle") ?? "kMRMediaRemoteNowPlayingInfoTitle"
     let kArtist = dataPtr("kMRMediaRemoteNowPlayingInfoArtist") ?? "kMRMediaRemoteNowPlayingInfoArtist"
@@ -102,7 +111,7 @@ public enum MediaRemote {
     }
 
     func fetchAndOutput() {
-        getInfo?(.main) { info in
+        getInfo(.main) { info in
             var out: [String: Any] = [:]
             out["title"] = info[kTitle] as? String ?? ""
             out["artist"] = info[kArtist] as? String ?? ""
@@ -115,15 +124,15 @@ public enum MediaRemote {
                 out["artworkBase64"] = artData.base64EncodedString()
             }
 
-            getIsPlaying?(.main) { playing in
+            getIsPlaying(.main) { playing in
                 out["isPlaying"] = playing
                 outputJSON(out)
             }
         }
     }
 
-    register?(.main)
-    setWants?(true)
+    register(.main)
+    setWants(true)
 
     for name in [infoChanged, stateChanged, appChanged] {
         NotificationCenter.default.addObserver(
@@ -137,11 +146,6 @@ public enum MediaRemote {
     Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { _ in
         if getppid() != parentPID { exit(0) }
     }
-
-    signal(SIGTERM, SIG_IGN)
-    let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-    termSource.setEventHandler { exit(0) }
-    termSource.resume()
 
     RunLoop.main.run()
     """#
