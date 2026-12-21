@@ -84,3 +84,23 @@ import Testing
     #expect(restored.systemMetricsWidth == 62)
     #expect(restored.leftWidgetOrder.last == "system_metrics")
 }
+
+@Test @MainActor func metricsMenuUsesNativeActivityMonitorFooter() {
+    let view = SystemMetricsMenuView()
+    let menu = view.makeMenu()
+    #expect(menu.items.count == 3)
+    #expect(menu.items.first?.view === view)
+    #expect(menu.items.dropFirst().first?.isSeparatorItem == true)
+    guard let footer = menu.items.last else { return }
+    #expect(footer.title == "Open Activity Monitor")
+    #expect(footer.view == nil)
+    #expect(footer.target === view)
+    #expect(footer.action == NSSelectorFromString("openActivityMonitor"))
+    #expect(footer.keyEquivalent.isEmpty)
+    #expect(footer.isEnabled)
+    #expect(!menu.autoenablesItems)
+    #expect(!menu.showsStateColumn)
+    #expect(menu.minimumWidth == view.frame.width)
+    #expect(view.frame.height == 386)
+    #expect(view.subviews.contains { $0 is NSButton } == false)
+}

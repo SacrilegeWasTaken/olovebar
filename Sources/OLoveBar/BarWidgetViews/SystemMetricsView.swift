@@ -40,12 +40,8 @@ struct SystemMetricsWidgetView: View {
 
     private func showMenu() {
         guard let anchorView = anchor.view, anchorView.window != nil else { return }
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let item = NSMenuItem()
         let view = SystemMetricsMenuView()
-        item.view = view
-        menu.addItem(item)
+        let menu = view.makeMenu()
         view.start()
         defer { view.stop() }
         menu.popUp(positioning: nil, at: NSPoint(x: anchorView.bounds.midX - view.frame.width / 2, y: -12), in: anchorView)
@@ -166,9 +162,9 @@ final class SystemMetricsMenuView: NSView {
     private var cpuHistory: [Double] = []
     private var downHistory: [Double] = []
     private var upHistory: [Double] = []
-    private let cpuGraph = MetricsGraphView(frame: NSRect(x: 14, y: 287, width: 332, height: 58))
-    private let networkGraph = MetricsGraphView(frame: NSRect(x: 14, y: 79, width: 332, height: 65))
-    private let memoryBar = MetricsMemoryBar(frame: NSRect(x: 14, y: 239, width: 332, height: 10))
+    private let cpuGraph = MetricsGraphView(frame: NSRect(x: 14, y: 259, width: 332, height: 58))
+    private let networkGraph = MetricsGraphView(frame: NSRect(x: 14, y: 51, width: 332, height: 65))
+    private let memoryBar = MetricsMemoryBar(frame: NSRect(x: 14, y: 211, width: 332, height: 10))
     private var cpuValue: NSTextField!
     private var memoryValue: NSTextField!
     private var memoryDetails: NSTextField!
@@ -180,34 +176,46 @@ final class SystemMetricsMenuView: NSView {
     private var uptimeValue: NSTextField!
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 360, height: 414))
-        addLabel("System Metrics", x: 14, y: 384, width: 180, size: 15, weight: .semibold)
-        uptimeValue = addLabel("Uptime —", x: 190, y: 384, width: 156, size: 10, alignment: .right, secondary: true)
-        addLabel("CPU Load", x: 14, y: 355, width: 180, size: 12, weight: .semibold)
-        cpuValue = addLabel("Measuring…", x: 200, y: 355, width: 146, size: 12, alignment: .right)
+        super.init(frame: NSRect(x: 0, y: 0, width: 360, height: 386))
+        addLabel("System Metrics", x: 14, y: 356, width: 180, size: 15, weight: .semibold)
+        uptimeValue = addLabel("Uptime —", x: 190, y: 356, width: 156, size: 10, alignment: .right, secondary: true)
+        addLabel("CPU Load", x: 14, y: 327, width: 180, size: 12, weight: .semibold)
+        cpuValue = addLabel("Measuring…", x: 200, y: 327, width: 146, size: 12, alignment: .right)
         cpuGraph.fixedMaximum = 100
         cpuGraph.primaryColor = .systemBlue
         addSubview(cpuGraph)
-        addLabel("Memory", x: 14, y: 260, width: 100, size: 12, weight: .semibold)
-        memoryValue = addLabel("—", x: 120, y: 260, width: 226, size: 11, alignment: .right, secondary: true)
+        addLabel("Memory", x: 14, y: 232, width: 100, size: 12, weight: .semibold)
+        memoryValue = addLabel("—", x: 120, y: 232, width: 226, size: 11, alignment: .right, secondary: true)
         addSubview(memoryBar)
-        memoryDetails = addLabel("Active —    Wired —", x: 14, y: 217, width: 332, size: 11, secondary: true)
-        memoryDetails2 = addLabel("Compressed —", x: 14, y: 199, width: 332, size: 11, secondary: true)
-        addLabel("Network", x: 14, y: 171, width: 100, size: 12, weight: .semibold)
-        networkDown = addLabel("Network down —", x: 14, y: 151, width: 160, size: 11, secondary: true)
-        networkUp = addLabel("Network up —", x: 174, y: 151, width: 172, size: 11, alignment: .right, secondary: true)
+        memoryDetails = addLabel("Active —    Wired —", x: 14, y: 189, width: 332, size: 11, secondary: true)
+        memoryDetails2 = addLabel("Compressed —", x: 14, y: 171, width: 332, size: 11, secondary: true)
+        addLabel("Network", x: 14, y: 143, width: 100, size: 12, weight: .semibold)
+        networkDown = addLabel("Network down —", x: 14, y: 123, width: 160, size: 11, secondary: true)
+        networkUp = addLabel("Network up —", x: 174, y: 123, width: 172, size: 11, alignment: .right, secondary: true)
         networkDown.textColor = .systemTeal
         networkUp.textColor = .systemPurple
         memoryDetails2.textColor = .systemOrange
         networkGraph.primaryColor = .systemTeal
         networkGraph.secondaryColor = .systemPurple
         addSubview(networkGraph)
-        diskValue = addLabel("Disk available —", x: 14, y: 53, width: 332, size: 11, secondary: true)
-        swapValue = addLabel("Swap used —", x: 14, y: 35, width: 332, size: 11, secondary: true)
-        let open = NSButton(title: "Open Activity Monitor", target: self, action: #selector(openActivityMonitor))
-        open.isBordered = false
-        open.frame = NSRect(x: 10, y: 7, width: 160, height: 20)
-        addSubview(open)
+        diskValue = addLabel("Disk available —", x: 14, y: 25, width: 332, size: 11, secondary: true)
+        swapValue = addLabel("Swap used —", x: 14, y: 7, width: 332, size: 11, secondary: true)
+    }
+
+    func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.showsStateColumn = false
+        menu.minimumWidth = frame.width
+        let metrics = NSMenuItem()
+        metrics.view = self
+        menu.addItem(metrics)
+        menu.addItem(.separator())
+        let monitor = NSMenuItem(title: "Open Activity Monitor", action: #selector(openActivityMonitor), keyEquivalent: "")
+        monitor.target = self
+        monitor.setCompatibleImageVisibility(.hidden)
+        menu.addItem(monitor)
+        return menu
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -300,7 +308,6 @@ final class SystemMetricsMenuView: NSView {
     }
 
     @objc private func openActivityMonitor() {
-        enclosingMenuItem?.menu?.cancelTracking()
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
     }
 }
