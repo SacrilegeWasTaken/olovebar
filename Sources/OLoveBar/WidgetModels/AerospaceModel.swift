@@ -80,6 +80,9 @@ private actor AppIconCache {
             let icon = NSWorkspace.shared.icon(forFile: appURL.path)
             resolved = Self.downscale(icon, to: 32)
         }
+        if resolved == nil, let icon = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first?.icon {
+            resolved = Self.downscale(icon, to: 32)
+        }
         cache[bundleId] = resolved
         return resolved
     }
@@ -142,7 +145,6 @@ final class AerospaceModel: ObservableObject {
                 } catch {
                     guard !Task.isCancelled else { return }
                 }
-                self?.stopReconciliation()
                 if clock.now - started >= .seconds(30) {
                     delay = 1
                 }
@@ -156,6 +158,7 @@ final class AerospaceModel: ObservableObject {
         }
         setupWorkspaceNotifications()
         requestUpdate()
+        startReconciliation()
     }
 
     deinit {
@@ -170,7 +173,11 @@ final class AerospaceModel: ObservableObject {
                 confirmWorkspaceFocus(workspace)
             }
         case "window-detected":
-            break
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                self?.requestUpdate()
+            }
         default:
             return
         }
@@ -210,11 +217,6 @@ final class AerospaceModel: ObservableObject {
                 }
             }
         }
-    }
-
-    private func stopReconciliation() {
-        reconciliationTask?.cancel()
-        reconciliationTask = nil
     }
 
     private func setupWorkspaceNotifications() {
@@ -284,6 +286,18 @@ final class AerospaceModel: ObservableObject {
                 self.workspaces.flatMap(\.apps).compactMap { app in app.icon.map { (app.id, $0) } },
                 uniquingKeysWith: { first, _ in first }
             )
+            let immediateWorkspaces = workspaces.map { row in
+                WorkspaceInfo(id: row.workspace, apps: (workspaceMap[row.workspace] ?? [])
+                    .sorted(by: { $0.id < $1.id })
+                    .map { AppInfo(id: $0.id, icon: existingIcons[$0.id]) })
+            }
+            if self.workspaces != immediateWorkspaces {
+                self.workspaces = immediateWorkspaces
+            }
+            if focusGeneration == generation {
+                confirmedFocus = workspaces.first(where: \.isFocused)?.workspace
+                focused = confirmedFocus
+            }
             var workspaceInfos: [WorkspaceInfo] = []
             for row in workspaces {
                 let identities = workspaceMap[row.workspace] ?? []
