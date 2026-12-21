@@ -34,8 +34,8 @@
       dontFixup = true;
     });
 
-    latestVersion = "1.0.0";
-    latestHash    = "sha256-h8NFF+cGDr/1KdxX0pUwbDwJ0msVozdlA/kNO30hQ+w=";
+    latestVersion = "1.1.0-stable";
+    latestHash    = "sha256-g/D+cRRlotyrAkuxm8bQZw8vElW9RCZFGvr3n4ij9O0=";
   in {
     packages.${system} = {
       olovebar = mkOlovebar {
@@ -44,7 +44,12 @@
         useUndmg = true;
       };
 
-      olovebar_1_0_0 = self.packages.${system}.olovebar;
+      olovebar_1_1_0_stable = self.packages.${system}.olovebar;
+      olovebar_1_0_0 = mkOlovebar {
+        version = "1.0.0";
+        sha256 = "sha256-h8NFF+cGDr/1KdxX0pUwbDwJ0msVozdlA/kNO30hQ+w=";
+        useUndmg = true;
+      };
       default = self.packages.${system}.olovebar;
 
       olovebar_0_3_5 = mkOlovebar {
