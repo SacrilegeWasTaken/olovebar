@@ -23,31 +23,27 @@ private struct AnchorViewAccessor: NSViewRepresentable {
 @LogFunctions(.Widgets([.wifiModel]))
 struct WiFiWidgetView: View {
     @ObservedObject var config: Config
-
-
     @ObservedObject var model = GlobalModels.shared.wifiModel
 
     @State private var anchorBox = AnchorBox()
 
     var body: some View {
         Button(action: {
-            model.update()
             if let anchor = anchorBox.view {
                 WiFiMenuPresenter.shared.toggle(below: anchor)
             }
         }) {
             HStack(spacing: 8) {
-                Image(systemName: model.stateIcon)
-                    .foregroundColor(.white)
+                Image(systemName: model.stateIcon, variableValue: model.stateIcon == "wifi" ? (model.signalFraction ?? 0) : nil)
                     .font(.system(size: 14))
                 if config.showWiFiName {
-                    Text(model.ssid ?? "No Wi‑Fi")
-                        .foregroundColor(.white)
+                    Text(model.statusText)
                         .font(.system(size: 12))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
             }
+            .foregroundStyle(.white)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .frame(height: config.widgetHeight)
@@ -62,6 +58,8 @@ struct WiFiWidgetView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Wi-Fi, \(model.statusText)")
+        .help(model.lastError ?? model.statusText)
         .background(AnchorViewAccessor(box: anchorBox))
         .onAppear { model.update() }
     }

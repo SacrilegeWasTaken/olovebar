@@ -1,269 +1,438 @@
 import Foundation
 import CoreWLAN
 import CoreLocation
+import Network
+import SystemConfiguration
 import SwiftUI
-import MacroAPI
 
-struct ScannedNetwork: Identifiable, @unchecked Sendable {
-    let id: String
+struct ScannedNetwork: Identifiable, Equatable, Sendable {
     let ssid: String
-    /// nil when the network is known from a saved profile but not currently in range.
     let rssi: Int?
     let isSecure: Bool
+    /// Supported concrete security modes; nil for a manually entered hidden SSID.
+    let securityModes: Set<Int>?
     let isHotspot: Bool
     let isKnown: Bool
-    /// The scan result object required by `associate(to:password:)`.
-    /// nil for profile-only entries; connecting re-scans by name first.
-    let network: CWNetwork?
 
-    /// 0...1 fraction for the variable-value wifi symbol; nil when not in range.
-    var signalFraction: Double? {
-        rssi.map { min(1, max(0, (Double($0) + 90) / 40)) }
+    var id: String {
+        "\(ssid.utf8.count):\(ssid):\(securityModes?.sorted().map(String.init).joined(separator: ",") ?? "")"
+    }
+
+    func matchesSecurity(_ modes: Set<Int>) -> Bool {
+        if let securityModes { return securityModes == modes }
+        return isSecure != modes.contains(0)
+    }
+    var signalFraction: Double? { rssi.map(Self.signalFraction) }
+
+    static func signalFraction(_ rssi: Int) -> Double {
+        min(1, max(0, (Double(rssi) + 90) / 40))
     }
 }
 
-private struct WiFiSnapshot: @unchecked Sendable {
-    var isPowerOn = false
-    var currentSSID: String?
-    var currentNetwork: ScannedNetwork?
-    var hotspots: [ScannedNetwork] = []
-    var known: [ScannedNetwork] = []
-    var others: [ScannedNetwork] = []
+struct WiFiConnection: Equatable, Sendable {
+    var available = false
+    var powered = false
+    var associated = false
+    var ssid: String?
+    var securityMode: Int?
+    var rssi: Int?
+    var details: [String] = []
+
+    func icon(hasRoute: Bool) -> String {
+        if !powered { return "wifi.slash" }
+        if associated && !hasRoute { return "wifi.exclamationmark" }
+        return "wifi"
+    }
+
+    var label: String {
+        if !available { return "Wi-Fi unavailable" }
+        if !powered { return "Wi-Fi off" }
+        if let ssid { return ssid }
+        if associated { return "Connected" }
+        return "Not connected"
+    }
 }
 
-/// Scanning, connecting and power control for the macOS-style Wi-Fi menu.
-/// All CoreWLAN calls (scan/associate block for seconds) run off the main thread.
+private struct WiFiScan: Sendable {
+    var connection: WiFiConnection
+    var networks: [ScannedNetwork]?
+    var error: String?
+}
+
+/// Owns the Wi-Fi interface state and serializes blocking CoreWLAN operations.
 @MainActor
-@LogFunctions(.Widgets([.wifiModel]))
-final class WiFiNetworksController: ObservableObject {
-    static let shared = WiFiNetworksController()
+final class WiFiNetworksController: NSObject, ObservableObject, CLLocationManagerDelegate {
+    static var shared: WiFiNetworksController { GlobalModels.shared.wifiModel }
 
-    @Published var isPowerOn = false
-    @Published var currentSSID: String?
-    /// Full scan entry for the connected network (kept even though it is
-    /// excluded from the other lists), so its row shows the lock/signal.
-    @Published var currentNetwork: ScannedNetwork?
-    @Published var hotspots: [ScannedNetwork] = []
-    @Published var known: [ScannedNetwork] = []
-    @Published var others: [ScannedNetwork] = []
-    @Published var isScanning = false
-    @Published var connectingSSID: String?
-    /// SSID whose row is expanded into an inline password prompt.
-    @Published var passwordPromptSSID: String?
-    @Published var lastError: String?
+    @Published private(set) var connection = WiFiConnection()
+    @Published private(set) var networks: [ScannedNetwork] = []
+    @Published private(set) var remoteHotspots: [RemoteHotspot] = []
+    @Published private(set) var isScanning = false
+    @Published private(set) var isChanging = false
+    @Published private(set) var connectingSSID: String?
+    @Published private(set) var operationError: String?
+    @Published private(set) var scanError: String?
+    var lastError: String? { operationError ?? scanError }
+    @Published private(set) var hasRoute = false
+    @Published private(set) var locationAuthorization: CLAuthorizationStatus = .notDetermined
+    var locationRestricted: Bool { locationAuthorization == .denied || locationAuthorization == .restricted }
+    var locationPending: Bool { locationAuthorization == .notDetermined }
+    private var canScan: Bool { locationAuthorization == .authorizedAlways }
+    @Published private(set) var retryNetwork: ScannedNetwork?
 
-    private var scanTask: Task<Void, Never>?
-    private var refreshTimer: Timer?
-    /// Reading Wi-Fi SSIDs from a scan requires Location Services authorization;
-    /// without it CWNetwork.ssid returns nil for every scanned network.
-    private let locationManager = CLLocationManager()
-
-    func requestLocationIfNeeded() {
-        if locationManager.authorizationStatus == .notDetermined {
-            locationManager.requestWhenInUseAuthorization()
+    var isPowerOn: Bool { connection.powered }
+    var currentSSID: String? { connection.ssid }
+    var ssid: String? { connection.ssid }
+    var currentNetwork: ScannedNetwork? {
+        networks.first {
+            $0.ssid == currentSSID && $0.securityModes?.contains(connection.securityMode ?? -1) == true
         }
     }
+    var hotspots: [ScannedNetwork] { networks.filter { $0.isHotspot && $0.id != currentNetwork?.id } }
+    var known: [ScannedNetwork] { networks.filter { !$0.isHotspot && $0.isKnown && $0.id != currentNetwork?.id } }
+    var others: [ScannedNetwork] { networks.filter { !$0.isHotspot && !$0.isKnown && $0.id != currentNetwork?.id } }
+    var signalFraction: Double? { connection.rssi.map(ScannedNetwork.signalFraction) }
 
-    func menuOpened() {
-        lastError = nil
-        passwordPromptSSID = nil
-        requestLocationIfNeeded()
-        refresh()
-        // .common mode so periodic rescans keep firing while the NSMenu is
-        // tracking (default-mode timers are starved during menu tracking).
-        let timer = Timer(timeInterval: 6.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+    var stateIcon: String { connection.icon(hasRoute: hasRoute) }
+    var statusText: String {
+        if let connectingSSID { return "Joining \(connectingSSID)…" }
+        return connection.label
+    }
+
+    private nonisolated static let worker = DispatchQueue(label: "OLoveBar.WiFi", qos: .utility)
+    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private let locationManager = CLLocationManager()
+    private let hotspotBrowser = RemoteHotspotBrowser()
+    private var refreshTask: Task<Void, Never>?
+    private var refreshTimer: Timer?
+    private var generation = 0
+    private var menuActive = false
+
+    override init() {
+        super.init()
+        locationManager.delegate = self
+        hotspotBrowser.onDevicesChanged = { [weak self] devices in
+            guard let self, self.remoteHotspots != devices else { return }
+            self.remoteHotspots = devices
         }
+        locationAuthorization = locationManager.authorizationStatus
+        monitor.pathUpdateHandler = { [weak self] path in
+            let hasRoute = path.status == .satisfied
+            Task { @MainActor in
+                self?.hasRoute = hasRoute
+                self?.update()
+            }
+        }
+        monitor.start(queue: Self.worker)
+        scheduleRefresh(interval: 15)
+        update()
+    }
+
+    deinit { monitor.cancel() }
+
+    private func scheduleRefresh(interval: TimeInterval) {
+        refreshTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated {
+                self.refresh(scan: self.menuActive)
+            }
+        }
+        timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
     }
 
-    func menuClosed() {
-        refreshTimer?.invalidate()
-        refreshTimer = nil
-        scanTask?.cancel()
-        scanTask = nil
-        isScanning = false
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.locationAuthorization = self.locationManager.authorizationStatus
+            self.updateHotspotBrowsing()
+            self.refresh(scan: self.menuActive)
+        }
     }
 
-    func refresh() {
-        guard scanTask == nil else { return }
-        isScanning = true
-        scanTask = Task { [weak self] in
-            let snapshot = await Self.performScan()
-            guard let self, !Task.isCancelled else { return }
-            self.isPowerOn = snapshot.isPowerOn
-            self.currentSSID = snapshot.currentSSID
-            self.currentNetwork = snapshot.currentNetwork
-            self.hotspots = snapshot.hotspots
-            self.known = snapshot.known
-            self.others = snapshot.others
-            self.isScanning = false
-            self.scanTask = nil
+    func menuOpened() {
+        menuActive = true
+        if locationManager.authorizationStatus == .notDetermined {
+            locationManager.requestWhenInUseAuthorization()
         }
+        scheduleRefresh(interval: 6)
+        updateHotspotBrowsing()
+        refresh(scan: true)
+    }
+
+    func menuClosed() {
+        menuActive = false
+        hotspotBrowser.stop()
+        scheduleRefresh(interval: 15)
+    }
+
+    private func updateHotspotBrowsing() {
+        if menuActive && connection.powered && canScan && !isChanging {
+            hotspotBrowser.start()
+        } else {
+            hotspotBrowser.stop()
+        }
+    }
+
+    func update() { refresh(scan: false) }
+
+    func refresh(scan: Bool = true) {
+        guard refreshTask == nil, !isChanging else { return }
+        locationAuthorization = locationManager.authorizationStatus
+        let scan = scan && canScan
+        isScanning = scan
+        let token = generation
+        refreshTask = Task { [weak self] in
+            let result = await Self.onBackground { Self.readSnapshot(scan: scan) }
+            guard let self, self.generation == token else { return }
+            self.refreshTask = nil
+            self.isScanning = false
+            self.apply(result)
+            if scan || result.error != nil { self.scanError = result.error }
+            if self.menuActive && !scan && self.canScan {
+                self.refresh(scan: true)
+            }
+        }
+    }
+
+    private func apply(_ snapshot: WiFiScan) {
+        if connection != snapshot.connection { connection = snapshot.connection }
+        if let networks = snapshot.networks, self.networks != networks { self.networks = networks }
+        if (!connection.powered || locationRestricted), !networks.isEmpty { networks = [] }
+        updateHotspotBrowsing()
     }
 
     func setPower(_ on: Bool) {
-        isPowerOn = on
-        if !on {
-            hotspots = []
-            known = []
-            others = []
-            currentSSID = nil
-        }
-        Task { [weak self] in
-            await Self.onBackground {
-                try? CWWiFiClient.shared().interface()?.setPower(on)
-            }
-            if on {
-                // Give the interface a moment to come up before the first scan.
-                try? await Task.sleep(for: .seconds(1))
-                self?.refresh()
-            }
-        }
+        performChange { interface in try interface.setPower(on) }
+    }
+
+    func disconnect() {
+        performChange { interface in interface.disassociate() }
     }
 
     func connect(to network: ScannedNetwork, password: String? = nil) {
-        guard connectingSSID == nil else { return }
-        connectingSSID = network.ssid
-        lastError = nil
+        performChange(network: network) { interface in
+            let scanned = try interface.scanForNetworks(withName: network.ssid, includeHidden: true)
+            guard let target = scanned.filter({
+                $0.ssid == network.ssid && network.matchesSecurity(Self.securityModes($0))
+            }).max(by: { $0.rssiValue < $1.rssiValue }) else {
+                throw WiFiOperationError.networkUnavailable
+            }
+            try interface.associate(to: target, password: password)
+        }
+    }
 
-        Task { [weak self] in
-            let error: String? = await Self.onBackground {
-                guard let interface = CWWiFiClient.shared().interface() else {
-                    return "Wi-Fi interface unavailable"
-                }
+    func connectHidden(ssid: String, password: String?) {
+        connect(to: ScannedNetwork(ssid: ssid, rssi: nil, isSecure: password != nil,
+                                   securityModes: nil, isHotspot: false, isKnown: false), password: password)
+    }
 
-                // Profile-only entries (e.g. a hotspot that was not broadcasting
-                // during the last scan) need a live scan result to associate to.
-                var target = network.network
-                if target == nil {
-                    target = (try? interface.scanForNetworks(withName: network.ssid))?
-                        .max { $0.rssiValue < $1.rssiValue }
+    func connect(to hotspot: RemoteHotspot) {
+        guard menuActive, connection.powered, canScan, remoteHotspots.contains(hotspot),
+              let token = beginChange(connectingSSID: hotspot.name) else { return }
+        let started = hotspotBrowser.enable(id: hotspot.id) { [weak self] credentials in
+            guard let self, self.generation == token else { return }
+            guard self.canScan, self.connection.powered,
+                  let credentials, let password = credentials.password else {
+                self.completeHotspotChange(token: token, result: nil, error: "Personal Hotspot activation was unavailable. Try Wi-Fi Settings.")
+                return
+            }
+            Task { [weak self] in
+                let result = await Self.onBackground {
+                    Self.associateHotspot(ssid: credentials.ssid, password: password)
                 }
-                guard let target else {
-                    return "\"\(network.ssid)\" is not in range"
-                }
+                self?.completeHotspotChange(token: token, result: result, error: result.error)
+            }
+        }
+        // Stop discovering devices immediately, keeping the in-flight activation alive until its bounded callback.
+        hotspotBrowser.stop()
+        if !started {
+            completeHotspotChange(token: token, result: nil, error: "Personal Hotspot activation was unavailable. Try Wi-Fi Settings.")
+        }
+    }
 
+    private func completeHotspotChange(token: Int, result: WiFiScan?, error: String?) {
+        guard generation == token else { return }
+        isChanging = false
+        connectingSSID = nil
+        if let result { apply(result) } else { updateHotspotBrowsing() }
+        operationError = error
+        refresh(scan: menuActive)
+    }
+
+    private nonisolated static func associateHotspot(ssid: String, password: String) -> WiFiScan {
+        var errorMessage: String? = "Unable to join Personal Hotspot. Try Wi-Fi Settings."
+        if let interface = CWWiFiClient.shared().interface() {
+            for attempt in 0..<4 {
+                guard interface.powerOn() else { break }
+                if attempt > 0 { Thread.sleep(forTimeInterval: 2) }
+                guard interface.powerOn() else { break }
                 do {
+                    let scanned = try interface.scanForNetworks(withName: ssid, includeHidden: true)
+                    let personalModes: Set<Int> = [2, 3, 4, 11, 13]
+                    guard let target = scanned.filter({
+                        $0.ssid == ssid && !Self.securityModes($0).isDisjoint(with: personalModes)
+                    }).max(by: { $0.rssiValue < $1.rssiValue }) else { continue }
                     try interface.associate(to: target, password: password)
-                    return nil
+                    errorMessage = nil
+                    break
                 } catch {
-                    return error.localizedDescription
+                    // Do not surface or log a framework error that might contain credentials.
                 }
             }
+        }
+        var snapshot = readSnapshot(scan: false)
+        snapshot.error = errorMessage
+        return snapshot
+    }
 
-            guard let self else { return }
+    private func beginChange(connectingSSID: String?) -> Int? {
+        guard !isChanging else { return nil }
+        generation += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        isScanning = false
+        isChanging = true
+        self.connectingSSID = connectingSSID
+        operationError = nil
+        scanError = nil
+        retryNetwork = nil
+        return generation
+    }
+
+    private func performChange(network: ScannedNetwork? = nil, operation: @escaping @Sendable (CWInterface) throws -> Void) {
+        guard let token = beginChange(connectingSSID: network?.ssid) else { return }
+        hotspotBrowser.stop()
+        Task { [weak self] in
+            let result = await Self.onBackground {
+                var errorMessage: String?
+                do {
+                    guard let interface = CWWiFiClient.shared().interface() else {
+                        throw WiFiOperationError.interfaceUnavailable
+                    }
+                    try operation(interface)
+                } catch { errorMessage = error.localizedDescription }
+                var snapshot = Self.readSnapshot(scan: false)
+                snapshot.error = errorMessage
+                return snapshot
+            }
+            guard let self, self.generation == token else { return }
+            self.isChanging = false
             self.connectingSSID = nil
-
-            if let error {
-                // A secured network we have no keychain entry for: ask for a password.
-                if password == nil, network.isSecure, !network.isKnown {
-                    self.passwordPromptSSID = network.ssid
-                } else {
-                    self.lastError = error
-                    self.warn("Wi-Fi connect to \(network.ssid) failed: \(error)")
-                }
-            } else {
-                self.passwordPromptSSID = nil
-                self.currentSSID = network.ssid
-                self.refresh()
-                GlobalModels.shared.wifiModel.update()
-            }
+            self.apply(result)
+            self.operationError = result.error
+            if result.error != nil { self.retryNetwork = network }
+            self.refresh(scan: self.menuActive)
         }
     }
 
     private nonisolated static func onBackground<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: work())
-            }
+            worker.async { continuation.resume(returning: work()) }
         }
     }
 
-    private nonisolated static func performScan() async -> WiFiSnapshot {
-        await onBackground {
-            var snapshot = WiFiSnapshot()
-            guard let interface = CWWiFiClient.shared().interface() else { return snapshot }
+    private nonisolated static func readSnapshot(scan: Bool) -> WiFiScan {
+        guard let interface = CWWiFiClient.shared().interface() else {
+            return WiFiScan(connection: WiFiConnection(), networks: [], error: "Wi-Fi interface unavailable")
+        }
+        var state = WiFiConnection(available: true, powered: interface.powerOn())
+        guard state.powered else { return WiFiScan(connection: state, networks: []) }
 
-            snapshot.isPowerOn = interface.powerOn()
-            guard snapshot.isPowerOn else { return snapshot }
+        state.ssid = interface.ssid()
+        state.securityMode = Int(interface.security().rawValue)
+        let rssi = interface.rssiValue()
+        state.associated = state.ssid != nil || interface.bssid() != nil || rssi < 0
+        if state.associated {
+            state.rssi = rssi < 0 ? rssi : nil
+            state.details = connectionDetails(interface)
+        }
+        guard scan else { return WiFiScan(connection: state) }
 
-            // interface.ssid() needs Location Services; fall back to networksetup.
-            snapshot.currentSSID = interface.ssid() ?? currentSSIDViaNetworksetup()
-
-            let profiles = (interface.configuration()?.networkProfiles.array as? [CWNetworkProfile]) ?? []
-            let knownSSIDs = Set(profiles.compactMap(\.ssid))
-            let hotspotProfileSSIDs = Set(
-                profiles.filter { isPersonalHotspot($0) }.compactMap(\.ssid)
-            )
-
-            let scanned = (try? interface.scanForNetworks(withName: nil, includeHidden: false)) ?? []
-
-            // Deduplicate by SSID keeping the strongest signal.
-            var bestBySSID: [String: CWNetwork] = [:]
+        let profiles = (interface.configuration()?.networkProfiles.array as? [CWNetworkProfile]) ?? []
+        do {
+            let scanned = try interface.scanForNetworks(withName: nil, includeHidden: false)
+            var bestByNetwork: [String: ScannedNetwork] = [:]
             for network in scanned {
                 guard let ssid = network.ssid, !ssid.isEmpty else { continue }
-                if let existing = bestBySSID[ssid], existing.rssiValue >= network.rssiValue { continue }
-                bestBySSID[ssid] = network
+                let modes = securityModes(network)
+                let matchingProfiles = profiles.filter {
+                    $0.ssid == ssid && network.supportsSecurity($0.security)
+                }
+                let entry = ScannedNetwork(ssid: ssid, rssi: network.rssiValue,
+                    isSecure: !modes.contains(0), securityModes: modes,
+                    isHotspot: isPersonalHotspot(network) || matchingProfiles.contains { isPersonalHotspot($0) },
+                    isKnown: !matchingProfiles.isEmpty)
+                if let existing = bestByNetwork[entry.id], (existing.rssi ?? .min) >= network.rssiValue { continue }
+                bestByNetwork[entry.id] = entry
             }
-
-            var entries: [ScannedNetwork] = bestBySSID.map { ssid, network in
-                ScannedNetwork(
-                    id: ssid,
-                    ssid: ssid,
-                    rssi: network.rssiValue,
-                    isSecure: !network.supportsSecurity(.none),
-                    isHotspot: isPersonalHotspot(network) || hotspotProfileSSIDs.contains(ssid),
-                    isKnown: knownSSIDs.contains(ssid),
-                    network: network
-                )
-            }
+            var entries = Array(bestByNetwork.values)
             entries.sort { lhs, rhs in
                 lhs.rssi == rhs.rssi ? lhs.ssid < rhs.ssid : (lhs.rssi ?? .min) > (rhs.rssi ?? .min)
             }
-
-            snapshot.currentNetwork = entries.first { $0.ssid == snapshot.currentSSID }
-
-            // Only hotspots that are actually broadcasting right now: the list
-            // is about what can be joined this moment.
-            snapshot.hotspots = entries.filter { $0.isHotspot && $0.ssid != snapshot.currentSSID }
-            snapshot.known = entries.filter { !$0.isHotspot && $0.isKnown && $0.ssid != snapshot.currentSSID }
-            snapshot.others = entries.filter { !$0.isHotspot && !$0.isKnown && $0.ssid != snapshot.currentSSID }
-            return snapshot
+            return WiFiScan(connection: state, networks: entries)
+        } catch {
+            return WiFiScan(connection: state, error: error.localizedDescription)
         }
     }
 
-    /// See `isPersonalHotspot(_ network:)`; the same private flag exists on
-    /// saved network profiles.
-    private nonisolated static func isPersonalHotspot(_ profile: CWNetworkProfile) -> Bool {
-        guard profile.responds(to: NSSelectorFromString("isPersonalHotspot")) else { return false }
-        return (profile.value(forKey: "isPersonalHotspot") as? Bool) ?? false
+    private nonisolated static func securityModes(_ network: CWNetwork) -> Set<Int> {
+        // Exclude the generic Personal / Enterprise matchers; concrete security modes
+        // distinguish otherwise identical SSIDs and prevent switching to a weaker AP.
+        let concreteModes = [0, 1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 15]
+        return Set(concreteModes.filter {
+            guard let mode = CWSecurity(rawValue: $0) else { return false }
+            return network.supportsSecurity(mode)
+        })
     }
 
-    /// The personal-hotspot flag has no public accessor; read it via KVC only
-    /// when the runtime confirms the getter exists.
-    private nonisolated static func isPersonalHotspot(_ network: CWNetwork) -> Bool {
-        guard network.responds(to: NSSelectorFromString("isPersonalHotspot")) else { return false }
-        return (network.value(forKey: "isPersonalHotspot") as? Bool) ?? false
+    private nonisolated static func connectionDetails(_ interface: CWInterface) -> [String] {
+        var details: [String] = []
+        if let name = interface.interfaceName {
+            details.append("Interface: \(name)")
+            if let store = SCDynamicStoreCreate(nil, "OLoveBar" as CFString, nil, nil) {
+                for family in ["IPv4", "IPv6"] {
+                    if let info = SCDynamicStoreCopyValue(store, "State:/Network/Interface/\(name)/\(family)" as CFString) as? [String: Any],
+                       let addresses = info["Addresses"] as? [String], !addresses.isEmpty {
+                        details.append("\(family): \(addresses.joined(separator: ", "))")
+                    }
+                    if let info = SCDynamicStoreCopyValue(store, "State:/Network/Global/\(family)" as CFString) as? [String: Any],
+                       info["PrimaryInterface"] as? String == name, let router = info["Router"] as? String {
+                        details.append("\(family) Router: \(router)")
+                    }
+                }
+            }
+        }
+        if let bssid = interface.bssid() { details.append("BSSID: \(bssid)") }
+        if let channel = interface.wlanChannel() {
+            let band = [1: "2.4 GHz", 2: "5 GHz", 3: "6 GHz"][Int(channel.channelBand.rawValue)] ?? "Unknown"
+            details.append("Channel: \(channel.channelNumber) (\(band))")
+        }
+        let mode = [1: "802.11a", 2: "802.11b", 3: "802.11g", 4: "802.11n", 5: "802.11ac", 6: "802.11ax", 7: "802.11be"]
+        if let mode = mode[Int(interface.activePHYMode().rawValue)] { details.append("PHY Mode: \(mode)") }
+        let security = [0: "Open", 1: "WEP", 2: "WPA Personal", 3: "WPA Personal Mixed", 4: "WPA2 Personal", 5: "Personal", 6: "Dynamic WEP", 7: "WPA Enterprise", 8: "WPA Enterprise Mixed", 9: "WPA2 Enterprise", 10: "Enterprise", 11: "WPA3 Personal", 12: "WPA3 Enterprise", 13: "WPA3 Transition", 14: "OWE", 15: "OWE Transition"]
+        details.append("Security: \(security[Int(interface.security().rawValue)] ?? "Unknown")")
+        details.append("RSSI: \(interface.rssiValue()) dBm")
+        details.append("Noise: \(interface.noiseMeasurement()) dBm")
+        details.append("Transmit Rate: \(Int(interface.transmitRate())) Mbps")
+        return details
     }
 
-    private nonisolated static func currentSSIDViaNetworksetup() -> String? {
-        let cmd = """
-        en="$(networksetup -listallhardwareports | awk '/Wi-Fi|AirPort/{getline; print $NF}')"; \
-        ipconfig getsummary "$en" | grep -Fxq "  Active : FALSE" || \
-        networksetup -listpreferredwirelessnetworks "$en" | sed -n '2s/^\\t//p'
-        """
-        let task = Process()
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = Pipe()
-        task.arguments = ["-c", cmd]
-        task.launchPath = "/bin/zsh"
-        guard (try? task.run()) != nil else { return nil }
-        task.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? nil : result
+    // Existing optional hotspot metadata is unavailable on some OS releases.
+    private nonisolated static func isPersonalHotspot(_ object: NSObject) -> Bool {
+        guard object.responds(to: NSSelectorFromString("isPersonalHotspot")) else { return false }
+        return (object.value(forKey: "isPersonalHotspot") as? Bool) ?? false
+    }
+}
+
+private enum WiFiOperationError: LocalizedError {
+    case networkUnavailable, interfaceUnavailable
+    var errorDescription: String? {
+        switch self {
+        case .networkUnavailable: "Network is not in range"
+        case .interfaceUnavailable: "Wi-Fi interface unavailable"
+        }
     }
 }
