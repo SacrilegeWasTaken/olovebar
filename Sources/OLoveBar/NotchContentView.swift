@@ -27,6 +27,11 @@ struct NotchContentView: View {
                 .animation(.easeInOut(duration: 0.3), value: state.isExpanded)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background {
+            Color.black
+                .opacity(state.isExpanded ? 1 : 0)
+                .animation(.easeInOut(duration: 0.3), value: state.isExpanded)
+        }
         .onAppear {
             activeAppModel.ensureMenuItemsLoaded()
             state.updateMinimumWidth(config.notchMinimumWidth)
@@ -90,7 +95,6 @@ struct NotchContentView: View {
                 state.updatePreferredWidth(paddedWidth)
             }
         }
-        .background(.black)
         .contentShape(Rectangle())
         .onTapGesture {
             NotificationCenter.default.post(name: NSNotification.Name("NotchControlCenterShouldCollapse"), object: nil)

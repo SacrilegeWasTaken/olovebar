@@ -124,7 +124,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let notchFrame = geometry.notch
             let notch = OLoveBar.setupNotchWindow(frame: notchFrame, config: config, level: level + 4,
                                                     screenFrame: screenFrame, notchWidth: geometry.notchWidth,
-                                                    notchHeight: geometry.notchHeight, .black) { state in
+                                                    notchHeight: geometry.notchHeight) { state in
                 NotchContentView(config: config, state: state)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

@@ -62,6 +62,8 @@ final class NotchWindow: NSWindow, WindowMarker {
     private var collapsedTemplateFrame: NSRect?
     private let _isAnimating = OSAllocatedUnfairLock(initialState: false)
     private var collapseTimer: Timer?
+    private var globalHoverMonitor: Any?
+    private var localHoverMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
 
     override init(
@@ -93,13 +95,44 @@ final class NotchWindow: NSWindow, WindowMarker {
         )
         contentView?.addTrackingArea(trackingArea)
 
+        // Fully transparent window pixels can pass mouse events through to other apps.
+        globalHoverMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkCollapsedHover() }
+        }
+        localHoverMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+            self?.checkCollapsedHover()
+            return event
+        }
+
         applyPreferredWidth(state.preferredContentWidth)
+    }
+
+    override func close() {
+        if let globalHoverMonitor {
+            NSEvent.removeMonitor(globalHoverMonitor)
+            self.globalHoverMonitor = nil
+        }
+        if let localHoverMonitor {
+            NSEvent.removeMonitor(localHoverMonitor)
+            self.localHoverMonitor = nil
+        }
+        collapseTimer?.invalidate()
+        super.close()
+    }
+
+    private func checkCollapsedHover() {
+        guard isVisible, !state.isExpanded, frame.contains(NSEvent.mouseLocation) else { return }
+        expandIfNeeded()
     }
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         collapseTimer?.invalidate()
-        guard !state.isExpanded, !_isAnimating.withLock({ $0 }), let expanded = expandedFrame else { return }
+        expandIfNeeded()
+    }
+
+    private func expandIfNeeded() {
+        guard isVisible, !state.isExpanded, !_isAnimating.withLock({ $0 }), let expanded = expandedFrame else { return }
         state.isExpanded = true
         animateFrame(to: expanded)
     }
@@ -146,9 +179,8 @@ final class NotchWindow: NSWindow, WindowMarker {
         let mouseLocation = NSEvent.mouseLocation
         let isInside = window.frame.contains(mouseLocation)
         
-        if isInside && !state.isExpanded, let expanded = expandedFrame {
-            state.isExpanded = true
-            animateFrame(to: expanded)
+        if isInside && !state.isExpanded {
+            expandIfNeeded()
         } else if !isInside && state.isExpanded && !state.isHoveringPopover, let collapsed = collapsedFrame {
             state.isExpanded = false
             animateFrame(to: collapsed)
@@ -268,7 +300,6 @@ func setupNotchWindow<Content: View>(
     screenFrame: NSRect,
     notchWidth: CGFloat,
     notchHeight: CGFloat,
-    _ color: CGColor = .clear, 
     @ViewBuilder view: @escaping (NotchWindowState) -> Content
     ) -> NotchWindow 
     {
@@ -292,9 +323,7 @@ func setupNotchWindow<Content: View>(
 
         let container = NSView(frame: frame)
         container.wantsLayer = true
-        // The window itself is the black notch shape: it stays solid while the
-        // frame animates, so the top edge never shows through during expansion.
-        container.layer?.backgroundColor = color
+        container.layer?.backgroundColor = .clear
         container.layer?.isOpaque = false
         container.layer?.cornerRadius = config.windowCornerRadius
         // The notch hangs from the top edge of the screen: round only the two
