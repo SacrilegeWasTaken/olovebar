@@ -56,6 +56,33 @@ def create_icon(icon_source: Path, resources_dir: Path) -> None:
     shutil.rmtree(iconset_dir)
 
 
+def create_conversation_awareness_helper(executable_path: Path, helpers_dir: Path) -> None:
+    """Compile and sign the isolated audio helper for the application's architectures."""
+    helpers_dir.mkdir(parents=True, exist_ok=True)
+    source_dir = Path(__file__).resolve().parent.parent / "Helpers" / "ConversationAwareness"
+    architectures = subprocess.check_output(
+        ["lipo", "-archs", str(executable_path)], text=True
+    ).split()
+    common = ["xcrun", "clang", "-mmacosx-version-min=26.0", "-Wall", "-Wextra", "-Werror"]
+    for architecture in architectures:
+        common.extend(["-arch", architecture])
+
+    context = helpers_dir / "ConversationAwarenessContext.dylib"
+    helper = helpers_dir / "ConversationAwarenessHelper"
+    subprocess.run(
+        common + ["-dynamiclib", "-framework", "CoreFoundation", "-framework", "Security",
+                  str(source_dir / "Context.c"), "-o", str(context)],
+        check=True,
+    )
+    subprocess.run(
+        common + ["-fobjc-arc", "-framework", "Foundation", "-framework", "CoreAudio",
+                  str(source_dir / "main.m"), "-o", str(helper)],
+        check=True,
+    )
+    for artifact in (context, helper):
+        subprocess.run(["codesign", "--force", "--sign", "-", str(artifact)], check=True)
+
+
 def create_bundle(executable_path: Path, output_path: Path, bundle_id: str = "com.sacrilege.olovebar") -> None:
     """Create macOS .app bundle."""
     if not executable_path.exists():
@@ -77,6 +104,7 @@ def create_bundle(executable_path: Path, output_path: Path, bundle_id: str = "co
     dest_exec = macos_dir / app_name
     shutil.copy(executable_path, dest_exec)
     dest_exec.chmod(0o755)
+    create_conversation_awareness_helper(executable_path, output_path / "Contents" / "Helpers")
     
     # Copy Info.plist
     info_plist = Path("Info.plist")

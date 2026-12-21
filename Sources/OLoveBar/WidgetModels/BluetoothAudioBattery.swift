@@ -17,6 +17,10 @@ struct BluetoothAudioBattery: Equatable, Sendable {
         (1...100).contains(raw) ? Int(raw) : nil
     }
 
+    var displayPercentage: Int? {
+        combined ?? [left, right].compactMap { $0 }.min() ?? single
+    }
+
     var description: String? {
         var components: [String] = []
         if let left { components.append("Left \(left)%") }
@@ -94,15 +98,27 @@ enum BluetoothAudioBatteryReader {
 
     private static func readBattery(from device: IOBluetoothDevice) -> BluetoothAudioBattery? {
         let multi = booleanProperty("isMultiBatteryDevice", of: device) == true
-        guard multi || device.name?.localizedCaseInsensitiveContains("AirPods") == true else { return nil }
-        let battery = BluetoothAudioBattery(
-            left: multi ? batteryProperty("batteryPercentLeft", of: device) : nil,
-            right: multi ? batteryProperty("batteryPercentRight", of: device) : nil,
-            chargingCase: multi ? batteryProperty("batteryPercentCase", of: device) : nil,
-            combined: batteryProperty("batteryPercentCombined", of: device),
-            single: batteryProperty("batteryPercentSingle", of: device)
-        )
+        let isAirPods = device.name?.localizedCaseInsensitiveContains("AirPods") == true
+        let battery = reportedBattery(isMultiBatteryDevice: multi, isAirPods: isAirPods) {
+            batteryProperty($0, of: device)
+        }
         return device.isConnected() ? battery : nil
+    }
+
+    static func reportedBattery(
+        isMultiBatteryDevice: Bool,
+        isAirPods: Bool,
+        read: (String) -> Int?
+    ) -> BluetoothAudioBattery? {
+        guard isMultiBatteryDevice || isAirPods else { return nil }
+        // Connected AirPods can report valid component charges even when the multi-battery flag is false.
+        return BluetoothAudioBattery(
+            left: read("batteryPercentLeft"),
+            right: read("batteryPercentRight"),
+            chargingCase: read("batteryPercentCase"),
+            combined: read("batteryPercentCombined"),
+            single: read("batteryPercentSingle")
+        )
     }
 
     private static func batteryProperty(_ name: String, of device: IOBluetoothDevice) -> Int? {
